@@ -146,17 +146,19 @@ async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> b
     api_key: str = entry.data[CONF_API_KEY]
     pingwa_webhook_id: str = entry.data[CONF_PINGWA_WEBHOOK_ID]
 
-    # Best-effort remote cleanup: ignore network errors.
+    # Best-effort remote cleanup: ignore network errors and hangs.
     session = async_get_clientsession(hass)
     url = f"{api_base}/v1/webhooks/{pingwa_webhook_id}"
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
-        async with session.delete(url, headers=headers) as resp:
+        async with session.delete(
+            url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)
+        ) as resp:
             if resp.status not in (200, 404):
                 _LOGGER.debug(
                     "pingwa webhook delete returned status %s", resp.status
                 )
-    except aiohttp.ClientError as err:
+    except (TimeoutError, aiohttp.ClientError) as err:
         _LOGGER.debug("pingwa webhook delete failed (ignored): %s", err)
 
     return unload_ok

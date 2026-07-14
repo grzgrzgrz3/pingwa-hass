@@ -84,12 +84,15 @@ action:
     response_variable: answer
   - if:
       - condition: template
-        value_template: "{{ answer.answered and answer.reply.button_id == 'close_it' }}"
+        value_template: "{{ answer.answered and answer.reply.button_id == 'b0' }}"
     then:
       - service: cover.close_cover
         target:
           entity_id: cover.gate
 ```
+
+Button ids are positional: `b0` is the first button in your `buttons` list,
+`b1` the second, `b2` the third.
 
 When nobody answers within the timeout the service returns
 `{"answered": false}` instead of failing.
@@ -121,10 +124,10 @@ automation:
         data:
           level: info
           message: "pingwa reply: {{ trigger.event.data.body }}"
-      # Example: act on a specific button tap
+      # Example: act on a specific button tap (b0 = first button)
       - if:
           - condition: template
-            value_template: "{{ trigger.event.data.button_id == 'approve' }}"
+            value_template: "{{ trigger.event.data.button_id == 'b0' }}"
         then:
           - service: switch.turn_on
             target:

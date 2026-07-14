@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import json
 
+import aiohttp
+import pytest
+
+from homeassistant.exceptions import HomeAssistantError
+
 from .conftest import API_BASE, API_KEY, setup_entry
 
 NOTIFY_URL = f"{API_BASE}/v1/notify"
@@ -93,3 +98,43 @@ async def test_auth_error_logged(
     )
 
     assert "API key rejected" in caplog.text
+
+
+async def _send(hass) -> None:
+    await hass.services.async_call(
+        "notify",
+        "send_message",
+        {"entity_id": "notify.pingwa", "message": "hello"},
+        blocking=True,
+    )
+
+
+async def test_unexpected_status_raises(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """An unexpected non-202 status raises HomeAssistantError."""
+    aioclient_mock.post(
+        NOTIFY_URL, status=500, json={"error": "server_error", "message": "boom"}
+    )
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError, match="status 500"):
+        await _send(hass)
+
+
+async def test_network_error_raises(hass, config_entry, aioclient_mock) -> None:
+    """A network error raises HomeAssistantError."""
+    aioclient_mock.post(NOTIFY_URL, exc=aiohttp.ClientError("unreachable"))
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError, match="Could not reach pingwa"):
+        await _send(hass)
+
+
+async def test_timeout_raises(hass, config_entry, aioclient_mock) -> None:
+    """A hung endpoint raises HomeAssistantError, not raw TimeoutError."""
+    aioclient_mock.post(NOTIFY_URL, exc=TimeoutError())
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError, match="timed out"):
+        await _send(hass)

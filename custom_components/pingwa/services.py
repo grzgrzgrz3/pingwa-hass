@@ -40,7 +40,9 @@ ASK_SCHEMA = vol.Schema(
         vol.Optional(ATTR_BUTTONS): vol.All(
             cv.ensure_list, [cv.string], vol.Length(min=1, max=3)
         ),
-        vol.Optional(ATTR_TIMEOUT): cv.positive_int,
+        # min 5 matches the services.yaml number selector, so raw YAML calls
+        # get the same bound as the UI.
+        vol.Optional(ATTR_TIMEOUT): vol.All(vol.Coerce(int), vol.Range(min=5)),
     }
 )
 

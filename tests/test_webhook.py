@@ -141,3 +141,27 @@ async def test_malformed_json_rejected(
     assert resp.status == 400
     await hass.async_block_till_done()
     assert not events
+
+
+async def test_missing_content_length_rejected(
+    hass, config_entry, hass_client_no_auth
+) -> None:
+    """A chunked delivery without Content-Length returns 413 pre-read."""
+    events = async_capture_events(hass, EVENT_REPLY)
+    await setup_entry(hass, config_entry)
+    client = await hass_client_no_auth()
+
+    body = json.dumps(DELIVERY).encode("utf-8")
+
+    async def chunked_body():
+        yield body
+
+    resp = await client.post(
+        WEBHOOK_PATH,
+        data=chunked_body(),
+        headers={"X-Pingwa-Signature": _sign(body)},
+    )
+
+    assert resp.status == 413
+    await hass.async_block_till_done()
+    assert not events

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from homeassistant.exceptions import HomeAssistantError
+
 from custom_components.pingwa.const import DOMAIN, SERVICE_ASK
 
 from .conftest import API_BASE, API_KEY, setup_entry
@@ -98,3 +102,41 @@ async def test_ask_without_optional_fields(
 
     _, _, body, _ = _last_call_body(aioclient_mock)
     assert body == {"text": "Ping?"}
+
+
+async def test_ask_error_status_raises(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A non-200/408 status raises HomeAssistantError with the API message."""
+    aioclient_mock.post(
+        ASK_URL,
+        status=422,
+        json={"error": "invalid_buttons", "message": "Too many buttons."},
+    )
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError, match="Too many buttons."):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_ASK,
+            {"text": "Deploy?"},
+            blocking=True,
+            return_response=True,
+        )
+
+
+async def test_ask_timeout_error_raises(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A hung endpoint raises HomeAssistantError, not raw TimeoutError."""
+    aioclient_mock.post(ASK_URL, exc=TimeoutError())
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError, match="timed out"):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_ASK,
+            {"text": "Deploy?"},
+            blocking=True,
+            return_response=True,
+        )

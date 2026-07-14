@@ -54,6 +54,7 @@ class PingwaNotifyEntity(NotifyEntity):
                 f"{runtime.api_base}/v1/notify",
                 headers=headers,
                 json={ATTR_TEXT: text},
+                timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
                 if resp.status == 202:
                     return
@@ -75,6 +76,8 @@ class PingwaNotifyEntity(NotifyEntity):
                     f"pingwa notify failed with status {resp.status}"
                     + (f": {api_message}" if api_message else "")
                 )
+        except TimeoutError as err:
+            raise HomeAssistantError("pingwa notify timed out") from err
         except aiohttp.ClientError as err:
             raise HomeAssistantError(f"Could not reach pingwa: {err}") from err
 
