@@ -78,16 +78,26 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
                     except CannotConnect:
                         errors["base"] = "cannot_connect"
                     else:
-                        return self.async_create_entry(
-                            title="pingwa (WhatsApp)",
-                            data={
-                                CONF_API_KEY: api_key,
-                                CONF_API_BASE: api_base,
-                                CONF_WEBHOOK_ID: webhook_id,
-                                CONF_PINGWA_WEBHOOK_ID: registration["id"],
-                                CONF_WEBHOOK_SECRET: registration["secret"],
-                            },
-                        )
+                        pingwa_webhook_id = registration.get("id")
+                        secret = registration.get("secret")
+                        if not pingwa_webhook_id or not secret:
+                            _LOGGER.error(
+                                "pingwa webhook registration response missing"
+                                " id/secret: %s",
+                                list(registration),
+                            )
+                            errors["base"] = "cannot_connect"
+                        else:
+                            return self.async_create_entry(
+                                title="pingwa (WhatsApp)",
+                                data={
+                                    CONF_API_KEY: api_key,
+                                    CONF_API_BASE: api_base,
+                                    CONF_WEBHOOK_ID: webhook_id,
+                                    CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
+                                    CONF_WEBHOOK_SECRET: secret,
+                                },
+                            )
 
         # Only attach the reason placeholder when the CURRENT error uses it,
         # so a later retry failing differently never shows a stale reason.

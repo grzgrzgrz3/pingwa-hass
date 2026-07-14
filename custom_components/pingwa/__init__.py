@@ -1,22 +1,24 @@
 """The pingwa (WhatsApp) integration.
 
-Inbound-only for this scaffold: registers an HA webhook that pingwa delivers
-replies to, verifies the HMAC signature, and fires a `pingwa_reply` HA event.
-Outbound notify/ask services arrive in a later release.
+Registers an HA webhook that pingwa delivers replies to, verifies the HMAC
+signature, and fires a `pingwa_reply` HA event. Provides a `notify.pingwa`
+entity for outbound messages and a `pingwa.ask` service for question /
+approval round-trips.
 """
 
 from __future__ import annotations
 
 import hmac
 import logging
+from dataclasses import dataclass
 from hashlib import sha256
-from typing import Any
 
 import aiohttp
 from aiohttp.web import Request, Response
 
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -28,11 +30,16 @@ from .const import (
     CONF_WEBHOOK_SECRET,
     DOMAIN,
     EVENT_REPLY,
+    MAX_BODY_BYTES,
+    SERVICE_ASK,
     SIGNATURE_HEADER,
     SIGNATURE_PREFIX,
 )
+from .services import async_register_services
 
 _LOGGER = logging.getLogger(__name__)
+
+PLATFORMS: list[Platform] = [Platform.NOTIFY]
 
 # Fields copied from the pingwa delivery payload into the HA event.
 _EVENT_FIELDS = (
@@ -44,11 +51,25 @@ _EVENT_FIELDS = (
     "created_at",
 )
 
-type PingwaConfigEntry = ConfigEntry[dict[str, Any]]
+
+@dataclass(slots=True)
+class PingwaRuntimeData:
+    """Runtime data for a pingwa config entry."""
+
+    api_base: str
+    api_key: str
+
+
+type PingwaConfigEntry = ConfigEntry[PingwaRuntimeData]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bool:
-    """Set up pingwa from a config entry: register the inbound webhook handler."""
+    """Set up pingwa from a config entry."""
+    entry.runtime_data = PingwaRuntimeData(
+        api_base=entry.data[CONF_API_BASE],
+        api_key=entry.data[CONF_API_KEY],
+    )
+
     webhook_id: str = entry.data[CONF_WEBHOOK_ID]
     secret: str = entry.data[CONF_WEBHOOK_SECRET]
 
@@ -56,6 +77,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
         hass: HomeAssistant, webhook_id: str, request: Request
     ) -> Response:
         """Handle an inbound pingwa delivery."""
+        # Pre-auth DoS guard: reject before reading the body. pingwa always
+        # sends Content-Length, so a missing header is rejected too.
+        if (
+            request.content_length is None
+            or request.content_length > MAX_BODY_BYTES
+        ):
+            _LOGGER.warning(
+                "pingwa webhook: missing or oversize body (Content-Length=%s)",
+                request.content_length,
+            )
+            return Response(status=413)
+
         raw_body = await request.read()
 
         signature = request.headers.get(SIGNATURE_HEADER, "")
@@ -89,16 +122,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
         "pingwa (WhatsApp)",
         webhook_id,
         handle_webhook,
+        # cloud_push: deliveries come from pingwa's servers, never the LAN.
+        local_only=False,
+        allowed_methods=["POST"],
     )
     _LOGGER.debug("Registered pingwa webhook %s", webhook_id)
+
+    async_register_services(hass)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bool:
     """Unload a config entry: unregister the webhook and delete it on pingwa."""
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
     webhook_id: str = entry.data[CONF_WEBHOOK_ID]
     webhook.async_unregister(hass, webhook_id)
+    hass.services.async_remove(DOMAIN, SERVICE_ASK)
 
     api_base: str = entry.data[CONF_API_BASE]
     api_key: str = entry.data[CONF_API_KEY]
@@ -117,4 +159,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> b
     except aiohttp.ClientError as err:
         _LOGGER.debug("pingwa webhook delete failed (ignored): %s", err)
 
-    return True
+    return unload_ok

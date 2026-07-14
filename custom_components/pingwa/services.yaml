@@ -1,0 +1,23 @@
+ask:
+  fields:
+    text:
+      required: true
+      example: "Deploy to production?"
+      selector:
+        text:
+          multiline: true
+    buttons:
+      required: false
+      example: '["Approve", "Reject"]'
+      selector:
+        text:
+          multiple: true
+    timeout:
+      required: false
+      example: 300
+      selector:
+        number:
+          min: 5
+          max: 86400
+          unit_of_measurement: seconds
+          mode: box

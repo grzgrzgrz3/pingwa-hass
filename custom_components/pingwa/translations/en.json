@@ -17,5 +17,25 @@
     "abort": {
       "already_configured": "pingwa is already set up. Only one pingwa account can be connected."
     }
+  },
+  "services": {
+    "ask": {
+      "name": "Ask on WhatsApp",
+      "description": "Sends a question to WhatsApp via pingwa and optionally waits for the answer. Returns the reply as response data when answered within the timeout; returns answered: false on timeout.",
+      "fields": {
+        "text": {
+          "name": "Text",
+          "description": "The question to send."
+        },
+        "buttons": {
+          "name": "Buttons",
+          "description": "Up to 3 quick-reply button labels."
+        },
+        "timeout": {
+          "name": "Timeout",
+          "description": "How long pingwa waits for an answer, in seconds."
+        }
+      }
+    }
   }
 }

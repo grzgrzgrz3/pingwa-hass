@@ -20,3 +20,16 @@ CONF_WEBHOOK_SECRET = "webhook_secret"
 # Delivery signature header sent by pingwa.
 SIGNATURE_HEADER = "X-Pingwa-Signature"
 SIGNATURE_PREFIX = "sha256="
+
+# Maximum accepted webhook delivery body. pingwa payloads are tiny; anything
+# larger is rejected before the body is read (pre-auth DoS guard).
+MAX_BODY_BYTES = 256 * 1024
+
+# Services.
+SERVICE_ASK = "ask"
+ATTR_TEXT = "text"
+ATTR_BUTTONS = "buttons"
+ATTR_TIMEOUT = "timeout"
+
+# Default /v1/ask wait when the caller does not pass a timeout (seconds).
+DEFAULT_ASK_TIMEOUT = 300
