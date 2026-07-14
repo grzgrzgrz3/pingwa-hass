@@ -13,6 +13,8 @@ fires a `pingwa_reply` event you can trigger automations on.
 
 ## Requirements — read this first
 
+- **Home Assistant 2024.12.0 or newer.**
+
 pingwa delivers replies to Home Assistant over an **outbound webhook**, so your
 Home Assistant instance **must be reachable from the public internet over
 HTTPS**. In practice that means one of:

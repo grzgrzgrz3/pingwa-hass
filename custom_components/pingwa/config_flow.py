@@ -43,6 +43,7 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
 
         errors: dict[str, str] = {}
+        webhook_error: str | None = None
 
         if user_input is not None:
             api_key = user_input[CONF_API_KEY].strip()
@@ -73,8 +74,7 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
                     except WebhookRejected as err:
                         errors["base"] = "webhook_rejected"
                         # Surface pingwa's own guidance if we have it.
-                        if err.message:
-                            self.context["webhook_error"] = err.message
+                        webhook_error = err.message
                     except CannotConnect:
                         errors["base"] = "cannot_connect"
                     else:
@@ -89,15 +89,19 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
                             },
                         )
 
-        description_placeholders = {}
-        if "webhook_error" in self.context:
-            description_placeholders["reason"] = self.context["webhook_error"]
+        # Only attach the reason placeholder when the CURRENT error uses it,
+        # so a later retry failing differently never shows a stale reason.
+        description_placeholders: dict[str, str] | None = None
+        if errors.get("base") == "webhook_rejected":
+            description_placeholders = {
+                "reason": webhook_error or "the URL was not accepted."
+            }
 
         return self.async_show_form(
             step_id="user",
             data_schema=STEP_USER_SCHEMA,
             errors=errors,
-            description_placeholders=description_placeholders or None,
+            description_placeholders=description_placeholders,
         )
 
 
