@@ -1,0 +1,21 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect pingwa",
+        "description": "Paste your pingwa API key (starts with `pw_`). Get one at https://pingwa.dev. Home Assistant must be reachable from the public internet over HTTPS (Nabu Casa Cloud or a reverse proxy) so pingwa can deliver replies.",
+        "data": {
+          "api_key": "pingwa API key"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "That API key was rejected. Check it starts with `pw_` and is copied in full.",
+      "cannot_connect": "Could not reach pingwa. Check your internet connection and try again.",
+      "webhook_rejected": "pingwa refused the webhook URL: {reason} pingwa requires a public HTTPS URL for your Home Assistant. Enable Home Assistant Cloud (Nabu Casa) or put HA behind an HTTPS reverse proxy, then retry. (An internal address such as http://homeassistant.local will be rejected.)"
+    },
+    "abort": {
+      "already_configured": "pingwa is already set up. Only one pingwa account can be connected."
+    }
+  }
+}

@@ -1,0 +1,95 @@
+# pingwa for Home Assistant
+
+WhatsApp notifications and approve-from-phone for Home Assistant, powered by
+[pingwa](https://pingwa.dev).
+
+This custom integration lets Home Assistant automations receive **replies from
+WhatsApp** as HA events. You send a WhatsApp message via pingwa; when the user
+replies (text or a tapped button), pingwa delivers it to Home Assistant, which
+fires a `pingwa_reply` event you can trigger automations on.
+
+> **Note:** This release is inbound-only (receive replies). Outbound
+> `notify` / `ask` services are on the roadmap.
+
+## Requirements — read this first
+
+pingwa delivers replies to Home Assistant over an **outbound webhook**, so your
+Home Assistant instance **must be reachable from the public internet over
+HTTPS**. In practice that means one of:
+
+- **Home Assistant Cloud (Nabu Casa)** — easiest, works out of the box, or
+- **A reverse proxy** (e.g. Nginx / Caddy / Cloudflare Tunnel) that terminates
+  HTTPS and forwards to Home Assistant.
+
+An internal-only address such as `http://homeassistant.local:8123` **will not
+work** — pingwa rejects non-public, non-HTTPS webhook URLs. If setup fails with
+a "webhook rejected" error, this is why.
+
+## Install via HACS (custom repository)
+
+1. In HACS, open the three-dot menu → **Custom repositories**.
+2. Add `https://github.com/grzgrzgrz3/pingwa-hass` with category
+   **Integration**.
+3. Search for **pingwa (WhatsApp)** in HACS and install it.
+4. Restart Home Assistant.
+
+## Setup
+
+1. Get a pingwa API key (starts with `pw_`) at
+   [pingwa.dev](https://pingwa.dev/ha).
+2. In Home Assistant go to **Settings → Devices & Services → Add Integration**
+   and search for **pingwa**.
+3. Paste your API key. The integration will:
+   - validate the key,
+   - generate a Home Assistant webhook URL,
+   - register that URL with pingwa.
+4. If you see a "webhook rejected" error, make sure your Home Assistant is
+   publicly reachable over HTTPS (see [Requirements](#requirements--read-this-first)).
+
+Only one pingwa account can be connected per Home Assistant instance.
+
+## The `pingwa_reply` event
+
+When a WhatsApp reply arrives, the integration fires an HA event named
+`pingwa_reply` with this data:
+
+| Field | Description |
+|---|---|
+| `message_id` | pingwa id of the reply |
+| `body` | text the user sent |
+| `button_id` | id of the tapped button, if any |
+| `reply_to_message_id` | the outbound message being replied to |
+| `window_open` | whether the 24h WhatsApp session window is open |
+| `created_at` | timestamp of the reply |
+
+### Example automation
+
+```yaml
+automation:
+  - alias: "React to pingwa WhatsApp reply"
+    trigger:
+      - platform: event
+        event_type: pingwa_reply
+    action:
+      - service: system_log.write
+        data:
+          level: info
+          message: "pingwa reply: {{ trigger.event.data.body }}"
+      # Example: act on a specific button tap
+      - if:
+          - condition: template
+            value_template: "{{ trigger.event.data.button_id == 'approve' }}"
+        then:
+          - service: switch.turn_on
+            target:
+              entity_id: switch.garage_door
+```
+
+## Links
+
+- pingwa: <https://pingwa.dev/ha>
+- Issues: <https://github.com/grzgrzgrz3/pingwa-hass/issues>
+
+## License
+
+MIT — see [LICENSE](LICENSE).
