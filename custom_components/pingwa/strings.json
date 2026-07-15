@@ -82,7 +82,7 @@
         "name": "API Keys"
       },
       "webhook_url": {
-        "name": "Webhook URL"
+        "name": "Webhook Host"
       }
     },
     "binary_sensor": {

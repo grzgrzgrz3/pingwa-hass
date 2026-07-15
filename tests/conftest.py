@@ -11,6 +11,7 @@ from custom_components.pingwa.const import (
     CONF_PINGWA_WEBHOOK_ID,
     CONF_WEBHOOK_ID,
     CONF_WEBHOOK_SECRET,
+    CONF_WEBHOOK_URL,
     DOMAIN,
 )
 
@@ -19,6 +20,7 @@ API_KEY = "pw_test_key"
 WEBHOOK_ID = "abcd1234deadbeef"
 PINGWA_WEBHOOK_ID = "wh_1"
 WEBHOOK_SECRET = "whsec_test_secret"
+WEBHOOK_URL = "https://ha.example.com/api/webhook/abcd1234deadbeef"
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +42,7 @@ def config_entry() -> MockConfigEntry:
             CONF_WEBHOOK_ID: WEBHOOK_ID,
             CONF_PINGWA_WEBHOOK_ID: PINGWA_WEBHOOK_ID,
             CONF_WEBHOOK_SECRET: WEBHOOK_SECRET,
+            CONF_WEBHOOK_URL: WEBHOOK_URL,
         },
     )
 

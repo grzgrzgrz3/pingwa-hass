@@ -12,6 +12,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from homeassistant.components.sensor import (
     SensorEntity,
@@ -39,6 +40,20 @@ class PingwaSensorDescription(SensorEntityDescription):
     attrs_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
     # True when this sensor reads from the config entry, not the coordinator.
     from_entry: bool = False
+
+
+def _webhook_host(data: dict[str, Any]) -> str | None:
+    """Return just the host of the stored webhook URL.
+
+    The full URL is long and embeds the webhook id (a path secret that should
+    not land in recorder history or a shared screenshot). The host alone tells
+    the user which public endpoint pingwa delivers to; the full URL lives in
+    the reconfigure form and the diagnostics download.
+    """
+    url = data.get(CONF_WEBHOOK_URL)
+    if not url:
+        return None
+    return urlsplit(url).netloc or None
 
 
 def _usage_attrs(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -83,8 +98,8 @@ SENSORS: tuple[PingwaSensorDescription, ...] = (
         translation_key="webhook_url",
         entity_category=EntityCategory.DIAGNOSTIC,
         from_entry=True,
-        # Read from entry.data, not the coordinator payload.
-        value_fn=lambda data: data.get(CONF_WEBHOOK_URL),
+        # Read from entry.data, not the coordinator payload. Show host only.
+        value_fn=_webhook_host,
     ),
 )
 

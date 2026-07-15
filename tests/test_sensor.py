@@ -70,7 +70,8 @@ async def test_sensor_states(hass, aioclient_mock) -> None:
     assert messages.attributes["state_class"] == "total"
 
     assert hass.states.get("sensor.pingwa_api_keys").state == "1"
-    assert hass.states.get("sensor.pingwa_webhook_url").state == WEBHOOK_URL
+    # webhook_url sensor shows the host only, not the full URL.
+    assert hass.states.get("sensor.pingwa_webhook_host").state == "ha.example.com"
 
 
 async def test_sensor_unavailable_when_payload_missing(
@@ -87,7 +88,7 @@ async def test_sensor_unavailable_when_payload_missing(
     assert hass.states.get("sensor.pingwa_phone").state == "unavailable"
     assert hass.states.get("sensor.pingwa_messages_sent").state == "unavailable"
     # The webhook_url sensor is static from the entry: still available.
-    assert hass.states.get("sensor.pingwa_webhook_url").state == WEBHOOK_URL
+    assert hass.states.get("sensor.pingwa_webhook_host").state == "ha.example.com"
 
 
 async def test_sensor_partial_payload_no_exception(
@@ -104,11 +105,21 @@ async def test_sensor_partial_payload_no_exception(
     assert hass.states.get("sensor.pingwa_api_keys").state == "unknown"
 
 
-async def test_sensor_webhook_url_absent(
-    hass, config_entry, aioclient_mock
-) -> None:
-    """A missing CONF_WEBHOOK_URL leaves the sensor unknown, not erroring."""
+async def test_sensor_webhook_url_absent(hass, aioclient_mock) -> None:
+    """No stored URL leaves the sensor unknown, not erroring."""
     aioclient_mock.get(ME_URL, json=ME_PAYLOAD)
-    await setup_entry(hass, config_entry)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="pingwa (WhatsApp)",
+        unique_id="pingwa_account",
+        data={
+            CONF_API_KEY: API_KEY,
+            CONF_API_BASE: API_BASE,
+            CONF_WEBHOOK_ID: WEBHOOK_ID,
+            CONF_PINGWA_WEBHOOK_ID: PINGWA_WEBHOOK_ID,
+            CONF_WEBHOOK_SECRET: WEBHOOK_SECRET,
+        },
+    )
+    await setup_entry(hass, entry)
 
-    assert hass.states.get("sensor.pingwa_webhook_url").state == "unknown"
+    assert hass.states.get("sensor.pingwa_webhook_host").state == "unknown"
