@@ -1,9 +1,11 @@
 """Config flow for the pingwa integration.
 
-New users onboard by their WhatsApp phone number: the flow registers a pending
-account with pingwa, the user confirms via a WhatsApp deep link, and the flow
-polls until the account is verified and claims a fresh API key. A paste-key
-path remains as a fallback for users who already have a key.
+New users onboard code-first: the flow registers a pending account with pingwa
+(no phone number needed), the user confirms via a WhatsApp deep link, and the
+flow polls until pingwa reports the account verified — capturing the WhatsApp
+number that verified. The user confirms that (masked) number, and the flow
+claims a fresh API key. A paste-key path remains as a fallback for users who
+already have a key.
 
 Either path ends in a shared webhook-setup step that registers HA's inbound
 webhook URL with pingwa (asking the user for a public HTTPS URL when HA has no
@@ -41,7 +43,7 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_REGISTER_SCHEMA = vol.Schema({vol.Required("phone"): str})
+STEP_CONFIRM_SCHEMA = vol.Schema({})
 STEP_APIKEY_SCHEMA = vol.Schema({vol.Required(CONF_API_KEY): str})
 STEP_WEBHOOK_URL_SCHEMA = vol.Schema({vol.Required("base_url"): str})
 
@@ -64,6 +66,8 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         self._wa_link: str | None = None
         self._verify_code: str | None = None
         self._qr_svg: str | None = None
+        # Masked WhatsApp number captured from the verify poll.
+        self._verified_phone: str | None = None
         # Verify polling task + its outcome.
         self._verify_task: asyncio.Task[str] | None = None
         self._verify_error: str | None = None
@@ -86,51 +90,46 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_register(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Start a phone-number registration with pingwa."""
-        errors: dict[str, str] = {}
+        """Create a pending registration (no phone) and enter the verify loop.
 
-        if user_input is not None:
-            phone = user_input["phone"].strip()
-            session = async_get_clientsession(self.hass)
-            try:
-                reg = await _create_registration(session, self._api_base, phone)
-            except InvalidPhone:
-                errors["base"] = "invalid_phone"
-            except RateLimited:
-                errors["base"] = "rate_limited"
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            else:
-                self._reg_id = reg.get("id")
-                self._claim_token = reg.get("claim_token")
-                self._wa_link = reg.get("wa_link")
-                self._verify_code = reg.get("verify_code")
-                self._qr_svg = reg.get("qr_svg")
-                if not self._reg_id or not self._claim_token:
-                    _LOGGER.error(
-                        "pingwa registration response missing id/claim_token: %s",
-                        list(reg),
-                    )
-                    errors["base"] = "cannot_connect"
-                else:
-                    # Reset any prior verify state before entering the loop.
-                    self._verify_task = None
-                    self._verify_error = None
-                    return await self.async_step_verify()
+        The register menu choice takes no input: pingwa captures the user's
+        WhatsApp number from their verification message, so this step just
+        creates the registration and shows the verify progress. Failure to
+        create it has no form to re-show, so we abort with a clear reason.
+        """
+        session = async_get_clientsession(self.hass)
+        try:
+            reg = await _create_registration(session, self._api_base)
+        except RateLimited:
+            return self.async_abort(reason="rate_limited")
+        except CannotConnect:
+            return self.async_abort(reason="cannot_connect")
 
-        return self.async_show_form(
-            step_id="register",
-            data_schema=STEP_REGISTER_SCHEMA,
-            errors=errors,
-        )
+        self._reg_id = reg.get("id")
+        self._claim_token = reg.get("claim_token")
+        self._wa_link = reg.get("wa_link")
+        self._verify_code = reg.get("verify_code")
+        self._qr_svg = reg.get("qr_svg")
+        if not self._reg_id or not self._claim_token:
+            _LOGGER.error(
+                "pingwa registration response missing id/claim_token: %s",
+                list(reg),
+            )
+            return self.async_abort(reason="cannot_connect")
+
+        # Reset any prior verify/confirm state before entering the loop.
+        self._verified_phone = None
+        self._verify_task = None
+        self._verify_error = None
+        return await self.async_step_verify()
 
     async def async_step_verify(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Poll pingwa until the account is verified, then claim the key."""
+        """Poll pingwa until the account is verified, then show confirm."""
         if self._verify_task is None:
             self._verify_task = self.hass.async_create_task(
-                self._poll_and_claim(), eager_start=False
+                self._poll_until_verified(), eager_start=False
             )
 
         if not self._verify_task.done():
@@ -151,39 +150,59 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         task = self._verify_task
         self._verify_task = None
         try:
-            self._api_key = task.result()
+            self._verified_phone = task.result()
         except _VerifyFailed as err:
             self._verify_error = err.reason
             return self.async_show_progress_done(next_step_id="verify_failed")
         except Exception:  # noqa: BLE001 - surface as a generic failure
-            _LOGGER.exception("pingwa verify/claim failed")
+            _LOGGER.exception("pingwa verify failed")
             self._verify_error = "cannot_connect"
             return self.async_show_progress_done(next_step_id="verify_failed")
 
-        return self.async_show_progress_done(next_step_id="finish")
+        return self.async_show_progress_done(next_step_id="confirm")
 
     async def async_step_verify_failed(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Route a failed verification back to the register form."""
+        """Abort a failed verification: register takes no input to re-show."""
         reason = self._verify_error or "registration_expired"
-        # Clear registration state so a retry starts clean.
-        self._reg_id = None
-        self._claim_token = None
-        self._wa_link = None
-        self._verify_code = None
-        self._qr_svg = None
+        return self.async_abort(reason=reason)
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm the verified WhatsApp number, then claim the API key.
+
+        The form is a bare Submit button (empty schema). The user cancels the
+        flow via HA's built-in cancel if the shown number is not theirs.
+        """
+        if user_input is not None:
+            assert self._reg_id is not None
+            assert self._claim_token is not None
+            session = async_get_clientsession(self.hass)
+            try:
+                self._api_key = await _claim_registration(
+                    session, self._api_base, self._reg_id, self._claim_token
+                )
+            except _VerifyFailed:
+                # 410/409 race or expiry: start a fresh registration so the
+                # user gets a new code and confirmation loop.
+                return await self.async_step_register()
+            except CannotConnect:
+                return self.async_abort(reason="cannot_connect")
+            return await self.async_step_finish()
+
         return self.async_show_form(
-            step_id="register",
-            data_schema=STEP_REGISTER_SCHEMA,
-            errors={"base": reason},
+            step_id="confirm",
+            data_schema=STEP_CONFIRM_SCHEMA,
+            description_placeholders={"phone": self._verified_phone or ""},
         )
 
-    async def _poll_and_claim(self) -> str:
-        """Poll the registration until verified, then claim and return the key.
+    async def _poll_until_verified(self) -> str:
+        """Poll the registration until verified; return the masked phone.
 
-        Raises ``_VerifyFailed`` on expiry/timeout/already-claimed, and
-        ``CannotConnect`` on unrecoverable network errors.
+        Raises ``_VerifyFailed`` on expiry/timeout, and ``CannotConnect`` on
+        unrecoverable network errors.
         """
         assert self._reg_id is not None
         assert self._claim_token is not None
@@ -192,20 +211,16 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         deadline = loop.time() + VERIFY_TIMEOUT
 
         while True:
-            status = await _poll_registration(
+            status, phone = await _poll_registration(
                 session, self._api_base, self._reg_id, self._claim_token
             )
             if status == "expired":
                 raise _VerifyFailed("registration_expired")
             if status in ("verified", "claimed"):
-                break
+                return phone or ""
             if loop.time() >= deadline:
                 raise _VerifyFailed("registration_expired")
             await asyncio.sleep(POLL_INTERVAL)
-
-        return await _claim_registration(
-            session, self._api_base, self._reg_id, self._claim_token
-        )
 
     async def async_step_apikey(
         self, user_input: dict[str, Any] | None = None
@@ -349,17 +364,15 @@ def _is_public_https(url: str) -> bool:
 
 
 async def _create_registration(
-    session: aiohttp.ClientSession, api_base: str, phone: str
+    session: aiohttp.ClientSession, api_base: str
 ) -> dict[str, Any]:
-    """POST /v1/registrations. Return the registration body on 201."""
+    """POST /v1/registrations (no phone). Return the registration body on 201."""
     url = f"{api_base}/v1/registrations"
-    body = {"phone_e164": phone, "key_name": DEFAULT_KEY_NAME}
+    body = {"key_name": DEFAULT_KEY_NAME}
     try:
         async with session.post(url, json=body) as resp:
             if resp.status == 201:
                 return await resp.json()
-            if resp.status == 422:
-                raise InvalidPhone
             if resp.status == 429:
                 raise RateLimited
             _LOGGER.error(
@@ -375,8 +388,8 @@ async def _poll_registration(
     api_base: str,
     reg_id: str,
     claim_token: str,
-) -> str:
-    """GET /v1/registrations/{id}. Return the status string."""
+) -> tuple[str, str | None]:
+    """GET /v1/registrations/{id}. Return (status, masked phone or None)."""
     url = f"{api_base}/v1/registrations/{reg_id}"
     headers = {"X-Claim-Token": claim_token}
     try:
@@ -393,8 +406,11 @@ async def _poll_registration(
             body = await resp.json()
     except aiohttp.ClientError as err:
         raise CannotConnect from err
-    status = body.get("status") if isinstance(body, dict) else None
-    return status or "pending"
+    if not isinstance(body, dict):
+        return "pending", None
+    status = body.get("status") or "pending"
+    phone = body.get("phone")
+    return status, phone if isinstance(phone, str) else None
 
 
 async def _claim_registration(
@@ -485,10 +501,6 @@ class CannotConnect(Exception):
 
 class InvalidAuth(Exception):
     """Error to indicate the API key is invalid."""
-
-
-class InvalidPhone(Exception):
-    """Error to indicate pingwa rejected the phone number."""
 
 
 class RateLimited(Exception):

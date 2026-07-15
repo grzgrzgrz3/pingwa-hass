@@ -66,15 +66,17 @@ async def test_menu_shown(hass) -> None:
 
 
 async def test_register_happy_path(hass, aioclient_mock) -> None:
-    """Register by phone: 201 -> poll pending then verified -> claim -> webhook."""
+    """Register (code-first): 201 -> poll -> confirm masked phone -> claim -> webhook."""
     aioclient_mock.post(REG_URL, status=201, json=_reg_body())
 
     poll_url = f"{API_BASE}/v1/registrations/{REG_ID}"
-    statuses = iter(["pending", "verified"])
+    statuses = iter(
+        [{"status": "pending", "phone": None}, {"status": "verified", "phone": "+48***0123"}]
+    )
 
     async def _poll_side_effect(method, url, data):
-        status = next(statuses, "verified")
-        return _mk_json_response({"status": status, "phone": "+48***123"})
+        payload = next(statuses, {"status": "verified", "phone": "+48***0123"})
+        return _mk_json_response(payload)
 
     aioclient_mock.get(poll_url, side_effect=_poll_side_effect)
     aioclient_mock.post(
@@ -100,18 +102,15 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
     )
 
     result = await _open_menu(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"next_step_id": "register"}
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "register"
 
     with (
         patch("custom_components.pingwa.config_flow.POLL_INTERVAL", 0),
         patch("custom_components.pingwa.async_setup_entry", return_value=True),
     ):
+        # Selecting "register" goes straight to the verify progress step;
+        # there is no phone form anymore.
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"phone": " +48555000123 "}
+            result["flow_id"], {"next_step_id": "register"}
         )
         assert result["type"] is FlowResultType.SHOW_PROGRESS
         assert result["step_id"] == "verify"
@@ -119,7 +118,16 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
         assert result["description_placeholders"]["verify_code"] == "482913"
         assert result["description_placeholders"]["wa_link"]
 
+        # Progress finishes -> confirm step shows the masked phone.
         result = await _advance_progress(hass, result)
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "confirm"
+        assert result["description_placeholders"]["phone"] == "+48***0123"
+
+        # Submit the (empty) confirm form -> claim -> webhook -> entry.
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {}
+        )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     data = result["data"]
@@ -129,15 +137,16 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
     assert data[CONF_WEBHOOK_SECRET] == "whsec_new"
     assert data[CONF_WEBHOOK_ID]
 
-    # Registration body carried the phone in E.164.
+    # Registration body carried the key name but NO phone.
     reg_call = _find_call(aioclient_mock, "POST", REG_URL)
-    assert reg_call["phone_e164"] == "+48555000123"
+    assert "phone_e164" not in reg_call
+    assert "phone" not in reg_call
     assert reg_call["key_name"] == "home-assistant"
 
     # Poll + claim carried the claim token header.
-    for method, url, expect in (
-        ("GET", poll_url, True),
-        ("POST", f"{poll_url}/claim", True),
+    for method, url in (
+        ("GET", poll_url),
+        ("POST", f"{poll_url}/claim"),
     ):
         headers = _find_headers(aioclient_mock, method, url)
         assert headers["X-Claim-Token"] == CLAIM_TOKEN, (method, url)
@@ -150,68 +159,51 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
     assert headers["Authorization"] == "Bearer pw_claimed"
 
 
-async def test_register_invalid_phone(hass, aioclient_mock) -> None:
-    """A 422 on registration re-shows the form with invalid_phone."""
-    aioclient_mock.post(
-        REG_URL,
-        status=422,
-        json={
-            "error": "invalid_phone",
-            "message": "Not a valid phone.",
-            "action": "Use international format.",
-        },
-    )
-
-    result = await _open_menu(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"next_step_id": "register"}
-    )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"phone": "nope"}
-    )
-
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "register"
-    assert result["errors"] == {"base": "invalid_phone"}
-
-
 async def test_register_rate_limited(hass, aioclient_mock) -> None:
-    """A 429 on registration re-shows the form with rate_limited."""
+    """A 429 on registration aborts with rate_limited (no form to re-show)."""
     aioclient_mock.post(REG_URL, status=429, json={"error": "rate_limited"})
 
     result = await _open_menu(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "register"}
     )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"phone": "+48555000123"}
-    )
 
-    assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "rate_limited"}
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "rate_limited"
 
 
-async def test_register_expired_during_verify(hass, aioclient_mock) -> None:
-    """Registration expiring during polling routes back to register form."""
-    aioclient_mock.post(REG_URL, status=201, json=_reg_body())
-    poll_url = f"{API_BASE}/v1/registrations/{REG_ID}"
-    aioclient_mock.get(poll_url, json={"status": "expired"})
+async def test_register_create_cannot_connect(hass, aioclient_mock) -> None:
+    """A network error creating the registration aborts with cannot_connect."""
+    aioclient_mock.post(REG_URL, exc=aiohttp.ClientError("boom"))
 
     result = await _open_menu(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "register"}
     )
 
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+
+
+async def test_register_expired_during_verify(hass, aioclient_mock) -> None:
+    """Registration expiring during polling routes back to a fresh register."""
+    aioclient_mock.post(REG_URL, status=201, json=_reg_body())
+    poll_url = f"{API_BASE}/v1/registrations/{REG_ID}"
+    aioclient_mock.get(poll_url, json={"status": "expired", "phone": None})
+
+    result = await _open_menu(hass)
+
     with patch("custom_components.pingwa.config_flow.POLL_INTERVAL", 0):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"phone": "+48555000123"}
+            result["flow_id"], {"next_step_id": "register"}
         )
         assert result["type"] is FlowResultType.SHOW_PROGRESS
+        # Expiry during verify aborts with registration_expired: there is no
+        # form to re-show since register no longer takes input.
         result = await _advance_progress(hass, result)
 
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "register"
-    assert result["errors"] == {"base": "registration_expired"}
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "registration_expired"
 
 
 async def test_apikey_happy_path(hass, aioclient_mock) -> None:
@@ -367,12 +359,12 @@ async def test_webhook_url_rejected(hass, aioclient_mock) -> None:
     )
 
 
-async def test_claim_expired(hass, aioclient_mock) -> None:
-    """Claim returning 410 routes back to the register form."""
+async def test_claim_expired_at_confirm(hass, aioclient_mock) -> None:
+    """Claim returning 410 at confirm routes back to a fresh registration."""
     aioclient_mock.post(REG_URL, status=201, json=_reg_body())
     poll_url = f"{API_BASE}/v1/registrations/{REG_ID}"
     aioclient_mock.get(
-        poll_url, json={"status": "verified", "phone": "+48***123"}
+        poll_url, json={"status": "verified", "phone": "+48***0123"}
     )
     aioclient_mock.post(
         f"{poll_url}/claim",
@@ -385,20 +377,24 @@ async def test_claim_expired(hass, aioclient_mock) -> None:
     )
 
     result = await _open_menu(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"next_step_id": "register"}
-    )
 
     with patch("custom_components.pingwa.config_flow.POLL_INTERVAL", 0):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"phone": "+48555000123"}
+            result["flow_id"], {"next_step_id": "register"}
         )
         assert result["type"] is FlowResultType.SHOW_PROGRESS
+        # Poll succeeds -> confirm step.
         result = await _advance_progress(hass, result)
+        assert result["step_id"] == "confirm"
 
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "register"
-    assert result["errors"] == {"base": "registration_expired"}
+        # Submitting confirm hits a 410 claim; the flow starts a fresh
+        # registration (a new POST) and re-enters the verify progress step.
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {}
+        )
+
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    assert result["step_id"] == "verify"
 
 
 async def test_finish_webhook_rejected_falls_back(hass, aioclient_mock) -> None:
