@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect pingwa",
-        "description": "Paste your pingwa API key (starts with `pw_`). Get one at https://pingwa.dev. Home Assistant must be reachable from the public internet over HTTPS (Nabu Casa Cloud or a reverse proxy) so pingwa can deliver replies.",
+        "description": "Paste your pingwa API key (starts with `pw_`). Get one at pingwa.dev. Home Assistant must be reachable from the public internet over HTTPS (Nabu Casa Cloud or a reverse proxy) so pingwa can deliver replies.",
         "data": {
           "api_key": "pingwa API key"
         }
