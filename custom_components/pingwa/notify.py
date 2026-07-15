@@ -18,6 +18,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import ATTR_TEXT
+from .coordinator import pingwa_device_info
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,12 +36,17 @@ class PingwaNotifyEntity(NotifyEntity):
     """Send WhatsApp messages through pingwa."""
 
     _attr_should_poll = False
+    # Join the shared "pingwa" device. has_entity_name + name=None makes this
+    # the device's main feature, so the entity id stays notify.pingwa (the
+    # device name). unique_id is unchanged from the original behaviour.
+    _attr_has_entity_name = True
+    _attr_name = None
 
     def __init__(self, entry) -> None:
         """Initialize the notify entity."""
         self._entry = entry
         self._attr_unique_id = entry.entry_id
-        self._attr_name = "pingwa"
+        self._attr_device_info = pingwa_device_info(entry)
 
     async def async_send_message(self, message: str, title: str | None = None) -> None:
         """Send a WhatsApp message via POST /v1/notify."""

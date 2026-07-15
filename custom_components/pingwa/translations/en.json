@@ -37,14 +37,14 @@
       },
       "reconfigure_webhook": {
         "title": "Change the public webhook URL",
-        "description": "Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. A new webhook subscription is registered with pingwa and the old one is removed. {reason}",
+        "description": "Current webhook URL: {current_url}. Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. A new webhook subscription is registered with pingwa and the old one is removed. {reason}",
         "data": {
           "base_url": "Public HTTPS URL"
         }
       },
       "reconfigure_key": {
         "title": "Change the pingwa API key",
-        "description": "Paste a new pingwa API key (starts with `pw_`). It is validated before being saved.",
+        "description": "Current key: {current_key}. Paste a new pingwa API key (starts with `pw_`). It is validated before being saved.",
         "data": {
           "api_key": "pingwa API key"
         }
@@ -65,6 +65,33 @@
       "rate_limited": "Too many attempts. Wait a moment and try again.",
       "registration_expired": "The registration expired or could not be confirmed. Start the flow again to retry.",
       "reconfigure_successful": "pingwa was reconfigured successfully."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "phone": {
+        "name": "Phone"
+      },
+      "plan": {
+        "name": "Plan"
+      },
+      "messages_sent": {
+        "name": "Messages Sent"
+      },
+      "api_keys": {
+        "name": "API Keys"
+      },
+      "webhook_url": {
+        "name": "Webhook URL"
+      }
+    },
+    "binary_sensor": {
+      "whatsapp_window": {
+        "name": "WhatsApp Window Open"
+      },
+      "account_active": {
+        "name": "Account Active"
+      }
     }
   },
   "services": {

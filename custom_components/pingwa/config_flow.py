@@ -34,6 +34,7 @@ from .const import (
     CONF_PINGWA_WEBHOOK_ID,
     CONF_WEBHOOK_ID,
     CONF_WEBHOOK_SECRET,
+    CONF_WEBHOOK_URL,
     DEFAULT_API_BASE,
     DEFAULT_KEY_NAME,
     DOMAIN,
@@ -75,6 +76,8 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         # Webhook state carried across the shared finish/webhook_url steps.
         self._webhook_id: str | None = None
         self._webhook_reason: str | None = None
+        # Full public URL registered with pingwa, stored in entry.data.
+        self._webhook_url: str | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -281,6 +284,7 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         except CannotConnect:
             return self.async_abort(reason="cannot_connect")
 
+        self._webhook_url = url
         return self._create_entry_from_webhook(registration)
 
     async def async_step_webhook_url(
@@ -305,6 +309,7 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
+                self._webhook_url = url
                 return self._create_entry_from_webhook(registration)
 
         description_placeholders: dict[str, str] | None = None
@@ -377,12 +382,14 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
                         **entry.data,
                         CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
                         CONF_WEBHOOK_SECRET: secret,
+                        CONF_WEBHOOK_URL: url,
                     },
                 )
 
-        description_placeholders: dict[str, str] | None = None
+        current_url = entry.data.get(CONF_WEBHOOK_URL) or "not set"
+        description_placeholders: dict[str, str] = {"current_url": current_url}
         if reason:
-            description_placeholders = {"reason": reason}
+            description_placeholders["reason"] = reason
 
         return self.async_show_form(
             step_id="reconfigure_webhook",
@@ -419,6 +426,9 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="reconfigure_key",
             data_schema=STEP_APIKEY_SCHEMA,
             errors=errors,
+            description_placeholders={
+                "current_key": _mask_key(entry.data.get(CONF_API_KEY))
+            },
         )
 
     async def _delete_pingwa_webhook(
@@ -462,8 +472,21 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_WEBHOOK_ID: self._webhook_id,
                 CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
                 CONF_WEBHOOK_SECRET: secret,
+                CONF_WEBHOOK_URL: self._webhook_url,
             },
         )
+
+
+def _mask_key(api_key: str | None) -> str:
+    """Return a display-safe masked form of an API key: ``pw_…<last4>``.
+
+    Never reveals the full key. Falls back to a generic mask for short or
+    missing values.
+    """
+    if not api_key:
+        return "not set"
+    last4 = api_key[-4:]
+    return f"pw_…{last4}"
 
 
 def _is_public_https(url: str) -> bool:

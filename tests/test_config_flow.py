@@ -16,6 +16,7 @@ from custom_components.pingwa.const import (
     CONF_PINGWA_WEBHOOK_ID,
     CONF_WEBHOOK_ID,
     CONF_WEBHOOK_SECRET,
+    CONF_WEBHOOK_URL,
     DOMAIN,
 )
 
@@ -146,6 +147,10 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
     assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_42"
     assert data[CONF_WEBHOOK_SECRET] == "whsec_new"
     assert data[CONF_WEBHOOK_ID]
+    # The full public webhook URL is persisted for the status view.
+    assert data[CONF_WEBHOOK_URL] == (
+        f"{EXTERNAL_URL}/api/webhook/{data[CONF_WEBHOOK_ID]}"
+    )
 
     # Registration body carried the key name but NO phone.
     reg_call = _find_call(aioclient_mock, "POST", REG_URL)
@@ -540,6 +545,10 @@ async def test_reconfigure_webhook_happy(hass, config_entry, aioclient_mock) -> 
     # HA-side webhook id is unchanged (reuses the existing one).
     assert data[CONF_WEBHOOK_ID] == WEBHOOK_ID
     assert data[CONF_API_KEY] == API_KEY
+    # The new public webhook URL is persisted.
+    assert data[CONF_WEBHOOK_URL] == (
+        f"https://tunnel.example/api/webhook/{WEBHOOK_ID}"
+    )
 
     # New subscription registered at the reused HA webhook path.
     reg_body = _find_call(aioclient_mock, "POST", f"{API_BASE}/v1/webhooks")
@@ -672,6 +681,55 @@ async def test_reconfigure_key_invalid_auth(
     assert result["errors"] == {"base": "invalid_auth"}
     # Entry unchanged.
     assert config_entry.data[CONF_API_KEY] == API_KEY
+
+
+async def test_reconfigure_key_shows_masked_current_key(
+    hass, config_entry
+) -> None:
+    """The reconfigure_key form shows the masked current key, never in full."""
+    config_entry.add_to_hass(hass)
+
+    result = await config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_key"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    current = result["description_placeholders"]["current_key"]
+    # Masked form: pw_…<last4>. Full key never present.
+    assert current == "pw_…_key"
+    assert API_KEY not in current
+
+
+async def test_reconfigure_webhook_shows_current_url(
+    hass, aioclient_mock
+) -> None:
+    """The reconfigure_webhook form shows the stored current URL."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    stored_url = f"https://ha.example.com/api/webhook/{WEBHOOK_ID}"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="pingwa (WhatsApp)",
+        unique_id="pingwa_account",
+        data={
+            CONF_API_KEY: API_KEY,
+            CONF_API_BASE: API_BASE,
+            CONF_WEBHOOK_ID: WEBHOOK_ID,
+            CONF_PINGWA_WEBHOOK_ID: PINGWA_WEBHOOK_ID,
+            CONF_WEBHOOK_SECRET: WEBHOOK_SECRET,
+            CONF_WEBHOOK_URL: stored_url,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_webhook"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["description_placeholders"]["current_url"] == stored_url
 
 
 # --- helpers ---------------------------------------------------------------

@@ -16,6 +16,9 @@ CONF_API_BASE = "api_base"
 CONF_WEBHOOK_ID = "webhook_id"
 CONF_PINGWA_WEBHOOK_ID = "pingwa_webhook_id"
 CONF_WEBHOOK_SECRET = "webhook_secret"
+# Full public URL registered with pingwa for inbound deliveries. None for the
+# API-key-only path where no webhook was registered.
+CONF_WEBHOOK_URL = "webhook_url"
 
 # Delivery signature header sent by pingwa.
 SIGNATURE_HEADER = "X-Pingwa-Signature"

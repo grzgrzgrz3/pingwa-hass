@@ -35,11 +35,16 @@ from .const import (
     SIGNATURE_HEADER,
     SIGNATURE_PREFIX,
 )
+from .coordinator import PingwaCoordinator
 from .services import async_register_services
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.NOTIFY]
+PLATFORMS: list[Platform] = [
+    Platform.NOTIFY,
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+]
 
 # Fields copied from the pingwa delivery payload into the HA event.
 _EVENT_FIELDS = (
@@ -58,6 +63,7 @@ class PingwaRuntimeData:
 
     api_base: str
     api_key: str
+    coordinator: PingwaCoordinator
 
 
 type PingwaConfigEntry = ConfigEntry[PingwaRuntimeData]
@@ -65,9 +71,16 @@ type PingwaConfigEntry = ConfigEntry[PingwaRuntimeData]
 
 async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bool:
     """Set up pingwa from a config entry."""
+    coordinator = PingwaCoordinator(hass, entry)
+    # Deliberately NOT async_config_entry_first_refresh: status polling must
+    # not block or fail setup if pingwa is unreachable. Entities simply show
+    # unavailable until the first successful poll.
+    await coordinator.async_refresh()
+
     entry.runtime_data = PingwaRuntimeData(
         api_base=entry.data[CONF_API_BASE],
         api_key=entry.data[CONF_API_KEY],
+        coordinator=coordinator,
     )
 
     webhook_id: str = entry.data[CONF_WEBHOOK_ID]
