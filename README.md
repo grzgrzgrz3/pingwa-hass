@@ -152,6 +152,17 @@ automation:
 - pingwa: <https://pingwa.dev/ha>
 - Issues: <https://github.com/grzgrzgrz3/pingwa-hass/issues>
 
+## Support this project
+
+pingwa's free tier is genuinely free — notifications go out over a shared
+WhatsApp number that pingwa pays for and keeps healthy. If this integration
+saves you a trip to the basement, consider buying a coffee: it keeps the shared
+number's lights on and the project moving.
+
+- ☕ [Sponsor on GitHub](https://github.com/sponsors/grzgrzgrz3)
+
+Sponsoring is entirely optional and unlocks nothing — the free tier stays free.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
