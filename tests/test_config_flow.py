@@ -23,16 +23,199 @@ from .conftest import API_BASE
 
 EXTERNAL_URL = "https://ha.example.com"
 
+REG_URL = f"{API_BASE}/v1/registrations"
+REG_ID = "reg_1"
+CLAIM_TOKEN = "ct_secret"
 
-async def _init_flow(hass):
-    hass.config.external_url = EXTERNAL_URL
+
+def _reg_body() -> dict:
+    """A successful 201 registration body."""
+    return {
+        "id": REG_ID,
+        "claim_token": CLAIM_TOKEN,
+        "verify_code": "482913",
+        "wa_link": "https://wa.me/1234?text=verify",
+        "qr_svg": f"{API_BASE}/v1/registrations/{REG_ID}/qr.svg",
+        "poll": f"{API_BASE}/v1/registrations/{REG_ID}",
+        "claim": f"{API_BASE}/v1/registrations/{REG_ID}/claim",
+        "expires_at": "2026-07-15T01:00:00Z",
+        "status": "pending",
+    }
+
+
+async def _init_flow(hass, *, external_url: str | None = EXTERNAL_URL):
+    hass.config.external_url = external_url
+    hass.config.internal_url = None
     return await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
 
 
-async def test_happy_path(hass, aioclient_mock) -> None:
-    """Full flow: valid key, webhook registered, entry created."""
+async def _open_menu(hass):
+    """Start the flow and assert the menu is shown."""
+    result = await _init_flow(hass)
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "user"
+    assert set(result["menu_options"]) == {"register", "apikey"}
+    return result
+
+
+async def test_menu_shown(hass) -> None:
+    """The user step shows a menu with register + apikey."""
+    await _open_menu(hass)
+
+
+async def test_register_happy_path(hass, aioclient_mock) -> None:
+    """Register by phone: 201 -> poll pending then verified -> claim -> webhook."""
+    aioclient_mock.post(REG_URL, status=201, json=_reg_body())
+
+    poll_url = f"{API_BASE}/v1/registrations/{REG_ID}"
+    statuses = iter(["pending", "verified"])
+
+    async def _poll_side_effect(method, url, data):
+        status = next(statuses, "verified")
+        return _mk_json_response({"status": status, "phone": "+48***123"})
+
+    aioclient_mock.get(poll_url, side_effect=_poll_side_effect)
+    aioclient_mock.post(
+        f"{poll_url}/claim",
+        status=200,
+        json={
+            "api_key": "pw_claimed",
+            "key_name": "home-assistant",
+            "phone": "+48555000123",
+            "user_id": "u_1",
+        },
+    )
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=201,
+        json={
+            "id": "wh_42",
+            "url": f"{EXTERNAL_URL}/api/webhook/xyz",
+            "secret": "whsec_new",
+            "active": True,
+            "created_at": "2026-07-15T00:00:00Z",
+        },
+    )
+
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "register"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "register"
+
+    with (
+        patch("custom_components.pingwa.config_flow.POLL_INTERVAL", 0),
+        patch("custom_components.pingwa.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"phone": " +48555000123 "}
+        )
+        assert result["type"] is FlowResultType.SHOW_PROGRESS
+        assert result["step_id"] == "verify"
+        # Runtime placeholders drive the WhatsApp confirmation UI.
+        assert result["description_placeholders"]["verify_code"] == "482913"
+        assert result["description_placeholders"]["wa_link"]
+
+        result = await _advance_progress(hass, result)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    data = result["data"]
+    assert data[CONF_API_KEY] == "pw_claimed"
+    assert data[CONF_API_BASE] == API_BASE
+    assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_42"
+    assert data[CONF_WEBHOOK_SECRET] == "whsec_new"
+    assert data[CONF_WEBHOOK_ID]
+
+    # Registration body carried the phone in E.164.
+    reg_call = _find_call(aioclient_mock, "POST", REG_URL)
+    assert reg_call["phone_e164"] == "+48555000123"
+    assert reg_call["key_name"] == "home-assistant"
+
+    # Poll + claim carried the claim token header.
+    for method, url, expect in (
+        ("GET", poll_url, True),
+        ("POST", f"{poll_url}/claim", True),
+    ):
+        headers = _find_headers(aioclient_mock, method, url)
+        assert headers["X-Claim-Token"] == CLAIM_TOKEN, (method, url)
+
+    # Webhook registered with the external URL + Bearer auth.
+    method, url, body, headers = aioclient_mock.mock_calls[-1]
+    if isinstance(body, (bytes, str)):
+        body = json.loads(body)
+    assert body["url"] == f"{EXTERNAL_URL}/api/webhook/{data[CONF_WEBHOOK_ID]}"
+    assert headers["Authorization"] == "Bearer pw_claimed"
+
+
+async def test_register_invalid_phone(hass, aioclient_mock) -> None:
+    """A 422 on registration re-shows the form with invalid_phone."""
+    aioclient_mock.post(
+        REG_URL,
+        status=422,
+        json={
+            "error": "invalid_phone",
+            "message": "Not a valid phone.",
+            "action": "Use international format.",
+        },
+    )
+
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "register"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"phone": "nope"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "register"
+    assert result["errors"] == {"base": "invalid_phone"}
+
+
+async def test_register_rate_limited(hass, aioclient_mock) -> None:
+    """A 429 on registration re-shows the form with rate_limited."""
+    aioclient_mock.post(REG_URL, status=429, json={"error": "rate_limited"})
+
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "register"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"phone": "+48555000123"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "rate_limited"}
+
+
+async def test_register_expired_during_verify(hass, aioclient_mock) -> None:
+    """Registration expiring during polling routes back to register form."""
+    aioclient_mock.post(REG_URL, status=201, json=_reg_body())
+    poll_url = f"{API_BASE}/v1/registrations/{REG_ID}"
+    aioclient_mock.get(poll_url, json={"status": "expired"})
+
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "register"}
+    )
+
+    with patch("custom_components.pingwa.config_flow.POLL_INTERVAL", 0):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"phone": "+48555000123"}
+        )
+        assert result["type"] is FlowResultType.SHOW_PROGRESS
+        result = await _advance_progress(hass, result)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "register"
+    assert result["errors"] == {"base": "registration_expired"}
+
+
+async def test_apikey_happy_path(hass, aioclient_mock) -> None:
+    """Paste-key fallback: valid key -> webhook -> entry."""
     aioclient_mock.get(
         f"{API_BASE}/v1/me", json={"phone": "+48***123", "plan": "free"}
     )
@@ -48,13 +231,14 @@ async def test_happy_path(hass, aioclient_mock) -> None:
         },
     )
 
-    result = await _init_flow(hass)
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "apikey"}
+    )
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
+    assert result["step_id"] == "apikey"
 
-    with patch(
-        "custom_components.pingwa.async_setup_entry", return_value=True
-    ):
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_API_KEY: "pw_valid"}
         )
@@ -62,12 +246,8 @@ async def test_happy_path(hass, aioclient_mock) -> None:
     assert result["type"] is FlowResultType.CREATE_ENTRY
     data = result["data"]
     assert data[CONF_API_KEY] == "pw_valid"
-    assert data[CONF_API_BASE] == API_BASE
     assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_42"
-    assert data[CONF_WEBHOOK_SECRET] == "whsec_new"
-    assert data[CONF_WEBHOOK_ID]
 
-    # The URL registered with pingwa points at the external HA webhook.
     method, url, body, headers = aioclient_mock.mock_calls[-1]
     if isinstance(body, (bytes, str)):
         body = json.loads(body)
@@ -75,11 +255,14 @@ async def test_happy_path(hass, aioclient_mock) -> None:
     assert headers["Authorization"] == "Bearer pw_valid"
 
 
-async def test_invalid_auth(hass, aioclient_mock) -> None:
+async def test_apikey_invalid_auth(hass, aioclient_mock) -> None:
     """A 401 from /v1/me shows invalid_auth."""
     aioclient_mock.get(f"{API_BASE}/v1/me", status=401)
 
-    result = await _init_flow(hass)
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "apikey"}
+    )
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: "pw_bad"}
     )
@@ -88,11 +271,14 @@ async def test_invalid_auth(hass, aioclient_mock) -> None:
     assert result["errors"] == {"base": "invalid_auth"}
 
 
-async def test_cannot_connect(hass, aioclient_mock) -> None:
+async def test_apikey_cannot_connect(hass, aioclient_mock) -> None:
     """A network error shows cannot_connect."""
     aioclient_mock.get(f"{API_BASE}/v1/me", exc=aiohttp.ClientError("boom"))
 
-    result = await _init_flow(hass)
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "apikey"}
+    )
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: "pw_valid"}
     )
@@ -101,8 +287,53 @@ async def test_cannot_connect(hass, aioclient_mock) -> None:
     assert result["errors"] == {"base": "cannot_connect"}
 
 
-async def test_webhook_rejected_422(hass, aioclient_mock) -> None:
-    """A 422 (non-public URL) shows webhook_rejected with pingwa's reason."""
+async def test_finish_no_public_url_asks_for_one(hass, aioclient_mock) -> None:
+    """No auto public URL -> webhook_url step -> 201 -> entry."""
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=201,
+        json={
+            "id": "wh_99",
+            "url": "https://tunnel.example/api/webhook/xyz",
+            "secret": "whsec_manual",
+            "active": True,
+            "created_at": "2026-07-15T00:00:00Z",
+        },
+    )
+
+    # No external/internal URL known: async_generate_url(allow_internal=False)
+    # raises NoURLAvailableError.
+    result = await _init_flow(hass, external_url=None)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "apikey"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "pw_valid"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "webhook_url"
+
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"base_url": "https://tunnel.example/"}
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    data = result["data"]
+    assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_99"
+    assert data[CONF_WEBHOOK_SECRET] == "whsec_manual"
+
+    method, url, body, headers = aioclient_mock.mock_calls[-1]
+    if isinstance(body, (bytes, str)):
+        body = json.loads(body)
+    assert body["url"] == (
+        f"https://tunnel.example/api/webhook/{data[CONF_WEBHOOK_ID]}"
+    )
+
+
+async def test_webhook_url_rejected(hass, aioclient_mock) -> None:
+    """A 422 on the manual URL re-shows webhook_url with the reason."""
     aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
     aioclient_mock.post(
         f"{API_BASE}/v1/webhooks",
@@ -114,12 +345,21 @@ async def test_webhook_rejected_422(hass, aioclient_mock) -> None:
         },
     )
 
-    result = await _init_flow(hass)
+    result = await _init_flow(hass, external_url=None)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "apikey"}
+    )
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: "pw_valid"}
     )
+    assert result["step_id"] == "webhook_url"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"base_url": "http://192.168.1.5:8123"}
+    )
 
     assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "webhook_url"
     assert result["errors"] == {"base": "webhook_rejected"}
     assert (
         result["description_placeholders"]["reason"]
@@ -127,8 +367,72 @@ async def test_webhook_rejected_422(hass, aioclient_mock) -> None:
     )
 
 
-async def test_webhook_rejected_409_cap(hass, aioclient_mock) -> None:
-    """A 409 (webhook cap reached) also maps to webhook_rejected."""
+async def test_claim_expired(hass, aioclient_mock) -> None:
+    """Claim returning 410 routes back to the register form."""
+    aioclient_mock.post(REG_URL, status=201, json=_reg_body())
+    poll_url = f"{API_BASE}/v1/registrations/{REG_ID}"
+    aioclient_mock.get(
+        poll_url, json={"status": "verified", "phone": "+48***123"}
+    )
+    aioclient_mock.post(
+        f"{poll_url}/claim",
+        status=410,
+        json={
+            "error": "registration_expired",
+            "message": "The API key was already issued once.",
+            "action": "Register again.",
+        },
+    )
+
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "register"}
+    )
+
+    with patch("custom_components.pingwa.config_flow.POLL_INTERVAL", 0):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"phone": "+48555000123"}
+        )
+        assert result["type"] is FlowResultType.SHOW_PROGRESS
+        result = await _advance_progress(hass, result)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "register"
+    assert result["errors"] == {"base": "registration_expired"}
+
+
+async def test_finish_webhook_rejected_falls_back(hass, aioclient_mock) -> None:
+    """A 422 on the auto-derived URL falls back to the manual webhook_url step."""
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=422,
+        json={
+            "error": "invalid_url",
+            "message": "URL must be a public HTTPS address.",
+            "action": "Expose your Home Assistant over HTTPS.",
+        },
+    )
+
+    # external_url is set, so finish auto-derives a public URL first.
+    result = await _init_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "apikey"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "pw_valid"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "webhook_url"
+    assert (
+        result["description_placeholders"]["reason"]
+        == "URL must be a public HTTPS address."
+    )
+
+
+async def test_webhook_url_cap_409(hass, aioclient_mock) -> None:
+    """A 409 (webhook cap) on the manual URL shows webhook_rejected."""
     aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
     aioclient_mock.post(
         f"{API_BASE}/v1/webhooks",
@@ -140,12 +444,21 @@ async def test_webhook_rejected_409_cap(hass, aioclient_mock) -> None:
         },
     )
 
-    result = await _init_flow(hass)
+    result = await _init_flow(hass, external_url=None)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "apikey"}
+    )
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_API_KEY: "pw_valid"}
     )
+    assert result["step_id"] == "webhook_url"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"base_url": "https://tunnel.example"}
+    )
 
     assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "webhook_url"
     assert result["errors"] == {"base": "webhook_rejected"}
     assert (
         result["description_placeholders"]["reason"]
@@ -161,3 +474,47 @@ async def test_single_instance_abort(hass, config_entry) -> None:
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+
+# --- helpers ---------------------------------------------------------------
+
+
+def _mk_json_response(payload: dict):
+    """Build an AiohttpClientMockResponse for a 200 JSON body."""
+    from pytest_homeassistant_custom_component.test_util.aiohttp import (
+        AiohttpClientMockResponse,
+    )
+
+    return AiohttpClientMockResponse(
+        method="GET",
+        url="https://placeholder",
+        status=200,
+        json=payload,
+    )
+
+
+async def _advance_progress(hass, result):
+    """Let the progress task finish and advance the flow to its next step."""
+    # The flow manager schedules a re-configure via the task's done callback.
+    await hass.async_block_till_done()
+    return await hass.config_entries.flow.async_configure(result["flow_id"])
+
+
+def _iter_calls(aioclient_mock, method: str, url: str):
+    for m, u, body, headers in aioclient_mock.mock_calls:
+        if m == method and str(u) == url:
+            yield body, headers
+
+
+def _find_call(aioclient_mock, method: str, url: str) -> dict:
+    for body, _headers in _iter_calls(aioclient_mock, method, url):
+        if isinstance(body, (bytes, str)):
+            body = json.loads(body)
+        return body
+    raise AssertionError(f"no {method} call to {url}")
+
+
+def _find_headers(aioclient_mock, method: str, url: str) -> dict:
+    for _body, headers in _iter_calls(aioclient_mock, method, url):
+        return headers
+    raise AssertionError(f"no {method} call to {url}")

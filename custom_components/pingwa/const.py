@@ -25,6 +25,14 @@ SIGNATURE_PREFIX = "sha256="
 # larger is rejected before the body is read (pre-auth DoS guard).
 MAX_BODY_BYTES = 256 * 1024
 
+# Config flow: onboarding.
+# Name attached to a newly minted key when registering by phone number.
+DEFAULT_KEY_NAME = "home-assistant"
+# How often the verify step polls the registration status (seconds).
+POLL_INTERVAL = 3.0
+# Wall-clock cap on the verify polling loop (seconds) before giving up.
+VERIFY_TIMEOUT = 300.0
+
 # Services.
 SERVICE_ASK = "ask"
 ATTR_TEXT = "text"

@@ -1,9 +1,22 @@
-"""Config flow for the pingwa integration."""
+"""Config flow for the pingwa integration.
+
+New users onboard by their WhatsApp phone number: the flow registers a pending
+account with pingwa, the user confirms via a WhatsApp deep link, and the flow
+polls until the account is verified and claims a fresh API key. A paste-key
+path remains as a fallback for users who already have a key.
+
+Either path ends in a shared webhook-setup step that registers HA's inbound
+webhook URL with pingwa (asking the user for a public HTTPS URL when HA has no
+externally reachable one of its own).
+"""
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 import voluptuous as vol
@@ -11,6 +24,7 @@ import voluptuous as vol
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.network import NoURLAvailableError
 
 from .const import (
     CONF_API_BASE,
@@ -19,12 +33,17 @@ from .const import (
     CONF_WEBHOOK_ID,
     CONF_WEBHOOK_SECRET,
     DEFAULT_API_BASE,
+    DEFAULT_KEY_NAME,
     DOMAIN,
+    POLL_INTERVAL,
+    VERIFY_TIMEOUT,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_USER_SCHEMA = vol.Schema({vol.Required(CONF_API_KEY): str})
+STEP_REGISTER_SCHEMA = vol.Schema({vol.Required("phone"): str})
+STEP_APIKEY_SCHEMA = vol.Schema({vol.Required(CONF_API_KEY): str})
+STEP_WEBHOOK_URL_SCHEMA = vol.Schema({vol.Required("base_url"): str})
 
 # Fixed unique id: the integration is single-instance.
 UNIQUE_ID = "pingwa_account"
@@ -35,84 +54,379 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    def __init__(self) -> None:
+        """Initialise per-flow state."""
+        self._api_base = DEFAULT_API_BASE
+        self._api_key: str | None = None
+        # Registration-by-phone state.
+        self._reg_id: str | None = None
+        self._claim_token: str | None = None
+        self._wa_link: str | None = None
+        self._verify_code: str | None = None
+        self._qr_svg: str | None = None
+        # Verify polling task + its outcome.
+        self._verify_task: asyncio.Task[str] | None = None
+        self._verify_error: str | None = None
+        # Webhook state carried across the shared finish/webhook_url steps.
+        self._webhook_id: str | None = None
+        self._webhook_reason: str | None = None
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle the initial step where the user pastes their API key."""
+        """Offer the two onboarding paths: register by phone or paste a key."""
         await self.async_set_unique_id(UNIQUE_ID)
         self._abort_if_unique_id_configured()
 
+        return self.async_show_menu(
+            step_id="user",
+            menu_options=["register", "apikey"],
+        )
+
+    async def async_step_register(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Start a phone-number registration with pingwa."""
         errors: dict[str, str] = {}
-        webhook_error: str | None = None
+
+        if user_input is not None:
+            phone = user_input["phone"].strip()
+            session = async_get_clientsession(self.hass)
+            try:
+                reg = await _create_registration(session, self._api_base, phone)
+            except InvalidPhone:
+                errors["base"] = "invalid_phone"
+            except RateLimited:
+                errors["base"] = "rate_limited"
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            else:
+                self._reg_id = reg.get("id")
+                self._claim_token = reg.get("claim_token")
+                self._wa_link = reg.get("wa_link")
+                self._verify_code = reg.get("verify_code")
+                self._qr_svg = reg.get("qr_svg")
+                if not self._reg_id or not self._claim_token:
+                    _LOGGER.error(
+                        "pingwa registration response missing id/claim_token: %s",
+                        list(reg),
+                    )
+                    errors["base"] = "cannot_connect"
+                else:
+                    # Reset any prior verify state before entering the loop.
+                    self._verify_task = None
+                    self._verify_error = None
+                    return await self.async_step_verify()
+
+        return self.async_show_form(
+            step_id="register",
+            data_schema=STEP_REGISTER_SCHEMA,
+            errors=errors,
+        )
+
+    async def async_step_verify(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Poll pingwa until the account is verified, then claim the key."""
+        if self._verify_task is None:
+            self._verify_task = self.hass.async_create_task(
+                self._poll_and_claim(), eager_start=False
+            )
+
+        if not self._verify_task.done():
+            placeholders: dict[str, str] = {}
+            if self._wa_link:
+                placeholders["wa_link"] = self._wa_link
+            if self._verify_code:
+                placeholders["verify_code"] = self._verify_code
+            if self._qr_svg:
+                placeholders["qr_svg"] = self._qr_svg
+            return self.async_show_progress(
+                step_id="verify",
+                progress_action="verifying",
+                progress_task=self._verify_task,
+                description_placeholders=placeholders,
+            )
+
+        task = self._verify_task
+        self._verify_task = None
+        try:
+            self._api_key = task.result()
+        except _VerifyFailed as err:
+            self._verify_error = err.reason
+            return self.async_show_progress_done(next_step_id="verify_failed")
+        except Exception:  # noqa: BLE001 - surface as a generic failure
+            _LOGGER.exception("pingwa verify/claim failed")
+            self._verify_error = "cannot_connect"
+            return self.async_show_progress_done(next_step_id="verify_failed")
+
+        return self.async_show_progress_done(next_step_id="finish")
+
+    async def async_step_verify_failed(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Route a failed verification back to the register form."""
+        reason = self._verify_error or "registration_expired"
+        # Clear registration state so a retry starts clean.
+        self._reg_id = None
+        self._claim_token = None
+        self._wa_link = None
+        self._verify_code = None
+        self._qr_svg = None
+        return self.async_show_form(
+            step_id="register",
+            data_schema=STEP_REGISTER_SCHEMA,
+            errors={"base": reason},
+        )
+
+    async def _poll_and_claim(self) -> str:
+        """Poll the registration until verified, then claim and return the key.
+
+        Raises ``_VerifyFailed`` on expiry/timeout/already-claimed, and
+        ``CannotConnect`` on unrecoverable network errors.
+        """
+        assert self._reg_id is not None
+        assert self._claim_token is not None
+        session = async_get_clientsession(self.hass)
+        loop = self.hass.loop
+        deadline = loop.time() + VERIFY_TIMEOUT
+
+        while True:
+            status = await _poll_registration(
+                session, self._api_base, self._reg_id, self._claim_token
+            )
+            if status == "expired":
+                raise _VerifyFailed("registration_expired")
+            if status in ("verified", "claimed"):
+                break
+            if loop.time() >= deadline:
+                raise _VerifyFailed("registration_expired")
+            await asyncio.sleep(POLL_INTERVAL)
+
+        return await _claim_registration(
+            session, self._api_base, self._reg_id, self._claim_token
+        )
+
+    async def async_step_apikey(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Fallback: validate a pasted API key."""
+        errors: dict[str, str] = {}
 
         if user_input is not None:
             api_key = user_input[CONF_API_KEY].strip()
-            api_base = DEFAULT_API_BASE
             session = async_get_clientsession(self.hass)
-
             try:
-                await _validate_api_key(session, api_base, api_key)
+                await _validate_api_key(session, self._api_base, api_key)
             except InvalidAuth:
                 errors["base"] = "invalid_auth"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
-                # Generate an HA webhook id + externally reachable URL.
-                webhook_id = webhook.async_generate_id()
-                try:
-                    external_url = webhook.async_generate_url(self.hass, webhook_id)
-                except Exception:  # noqa: BLE001 - surface as a friendly error
-                    _LOGGER.exception("Could not build an external webhook URL")
-                    errors["base"] = "webhook_rejected"
-                    external_url = None
-
-                if external_url is not None:
-                    try:
-                        registration = await _register_webhook(
-                            session, api_base, api_key, external_url
-                        )
-                    except WebhookRejected as err:
-                        errors["base"] = "webhook_rejected"
-                        # Surface pingwa's own guidance if we have it.
-                        webhook_error = err.message
-                    except CannotConnect:
-                        errors["base"] = "cannot_connect"
-                    else:
-                        pingwa_webhook_id = registration.get("id")
-                        secret = registration.get("secret")
-                        if not pingwa_webhook_id or not secret:
-                            _LOGGER.error(
-                                "pingwa webhook registration response missing"
-                                " id/secret: %s",
-                                list(registration),
-                            )
-                            errors["base"] = "cannot_connect"
-                        else:
-                            return self.async_create_entry(
-                                title="pingwa (WhatsApp)",
-                                data={
-                                    CONF_API_KEY: api_key,
-                                    CONF_API_BASE: api_base,
-                                    CONF_WEBHOOK_ID: webhook_id,
-                                    CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
-                                    CONF_WEBHOOK_SECRET: secret,
-                                },
-                            )
-
-        # Only attach the reason placeholder when the CURRENT error uses it,
-        # so a later retry failing differently never shows a stale reason.
-        description_placeholders: dict[str, str] | None = None
-        if errors.get("base") == "webhook_rejected":
-            description_placeholders = {
-                "reason": webhook_error or "the URL was not accepted."
-            }
+                self._api_key = api_key
+                return await self.async_step_finish()
 
         return self.async_show_form(
-            step_id="user",
-            data_schema=STEP_USER_SCHEMA,
+            step_id="apikey",
+            data_schema=STEP_APIKEY_SCHEMA,
+            errors=errors,
+        )
+
+    async def async_step_finish(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Register the inbound webhook using an auto-derived public URL."""
+        assert self._api_key is not None
+        self._webhook_id = webhook.async_generate_id()
+
+        try:
+            url = webhook.async_generate_url(
+                self.hass, self._webhook_id, allow_internal=False
+            )
+        except NoURLAvailableError:
+            url = None
+
+        if url is None or not _is_public_https(url):
+            return await self.async_step_webhook_url()
+
+        session = async_get_clientsession(self.hass)
+        try:
+            registration = await _register_webhook(
+                session, self._api_base, self._api_key, url
+            )
+        except WebhookRejected as err:
+            # Auto-derived URL was refused: fall back to asking the user.
+            self._webhook_reason = err.message
+            return await self.async_step_webhook_url()
+        except CannotConnect:
+            return self.async_abort(reason="cannot_connect")
+
+        return self._create_entry_from_webhook(registration)
+
+    async def async_step_webhook_url(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask the user for a public HTTPS URL and register the webhook."""
+        assert self._api_key is not None
+        assert self._webhook_id is not None
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            base_url = user_input["base_url"].strip().rstrip("/")
+            url = base_url + webhook.async_generate_path(self._webhook_id)
+            session = async_get_clientsession(self.hass)
+            try:
+                registration = await _register_webhook(
+                    session, self._api_base, self._api_key, url
+                )
+            except WebhookRejected as err:
+                errors["base"] = "webhook_rejected"
+                self._webhook_reason = err.message
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            else:
+                return self._create_entry_from_webhook(registration)
+
+        description_placeholders: dict[str, str] | None = None
+        if self._webhook_reason:
+            description_placeholders = {"reason": self._webhook_reason}
+
+        return self.async_show_form(
+            step_id="webhook_url",
+            data_schema=STEP_WEBHOOK_URL_SCHEMA,
             errors=errors,
             description_placeholders=description_placeholders,
         )
+
+    def _create_entry_from_webhook(
+        self, registration: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Create the config entry from a successful webhook registration."""
+        assert self._api_key is not None
+        assert self._webhook_id is not None
+        pingwa_webhook_id = registration.get("id")
+        secret = registration.get("secret")
+        if not pingwa_webhook_id or not secret:
+            _LOGGER.error(
+                "pingwa webhook registration response missing id/secret: %s",
+                list(registration),
+            )
+            return self.async_abort(reason="cannot_connect")
+
+        return self.async_create_entry(
+            title="pingwa (WhatsApp)",
+            data={
+                CONF_API_KEY: self._api_key,
+                CONF_API_BASE: self._api_base,
+                CONF_WEBHOOK_ID: self._webhook_id,
+                CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
+                CONF_WEBHOOK_SECRET: secret,
+            },
+        )
+
+
+def _is_public_https(url: str) -> bool:
+    """Return True if url is https and its host is not a private/loopback IP."""
+    parts = urlsplit(url)
+    if parts.scheme != "https":
+        return False
+    host = parts.hostname
+    if not host:
+        return False
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        # A hostname (not a bare IP): assume it can be public.
+        return True
+    return not (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+async def _create_registration(
+    session: aiohttp.ClientSession, api_base: str, phone: str
+) -> dict[str, Any]:
+    """POST /v1/registrations. Return the registration body on 201."""
+    url = f"{api_base}/v1/registrations"
+    body = {"phone_e164": phone, "key_name": DEFAULT_KEY_NAME}
+    try:
+        async with session.post(url, json=body) as resp:
+            if resp.status == 201:
+                return await resp.json()
+            if resp.status == 422:
+                raise InvalidPhone
+            if resp.status == 429:
+                raise RateLimited
+            _LOGGER.error(
+                "Unexpected status %s from POST /v1/registrations", resp.status
+            )
+            raise CannotConnect
+    except aiohttp.ClientError as err:
+        raise CannotConnect from err
+
+
+async def _poll_registration(
+    session: aiohttp.ClientSession,
+    api_base: str,
+    reg_id: str,
+    claim_token: str,
+) -> str:
+    """GET /v1/registrations/{id}. Return the status string."""
+    url = f"{api_base}/v1/registrations/{reg_id}"
+    headers = {"X-Claim-Token": claim_token}
+    try:
+        async with session.get(url, headers=headers) as resp:
+            if resp.status == 404:
+                raise _VerifyFailed("registration_expired")
+            if resp.status == 403:
+                raise _VerifyFailed("registration_expired")
+            if resp.status != 200:
+                _LOGGER.error(
+                    "Unexpected status %s polling registration", resp.status
+                )
+                raise CannotConnect
+            body = await resp.json()
+    except aiohttp.ClientError as err:
+        raise CannotConnect from err
+    status = body.get("status") if isinstance(body, dict) else None
+    return status or "pending"
+
+
+async def _claim_registration(
+    session: aiohttp.ClientSession,
+    api_base: str,
+    reg_id: str,
+    claim_token: str,
+) -> str:
+    """POST /v1/registrations/{id}/claim. Return the api_key on 200."""
+    url = f"{api_base}/v1/registrations/{reg_id}/claim"
+    headers = {"X-Claim-Token": claim_token}
+    try:
+        async with session.post(url, headers=headers) as resp:
+            if resp.status == 200:
+                body = await resp.json()
+                api_key = body.get("api_key") if isinstance(body, dict) else None
+                if not api_key:
+                    _LOGGER.error("pingwa claim response missing api_key")
+                    raise CannotConnect
+                return api_key
+            if resp.status == 410:
+                raise _VerifyFailed("registration_expired")
+            if resp.status == 409:
+                # Not verified yet: treat as an expiry-style failure so the
+                # user is routed back to retry rather than looping forever.
+                raise _VerifyFailed("registration_expired")
+            _LOGGER.error(
+                "Unexpected status %s claiming registration", resp.status
+            )
+            raise CannotConnect
+    except aiohttp.ClientError as err:
+        raise CannotConnect from err
 
 
 async def _validate_api_key(
@@ -173,6 +487,14 @@ class InvalidAuth(Exception):
     """Error to indicate the API key is invalid."""
 
 
+class InvalidPhone(Exception):
+    """Error to indicate pingwa rejected the phone number."""
+
+
+class RateLimited(Exception):
+    """Error to indicate pingwa rate-limited the registration request."""
+
+
 class WebhookRejected(Exception):
     """Error to indicate pingwa refused to register the webhook URL."""
 
@@ -180,3 +502,12 @@ class WebhookRejected(Exception):
         """Store the human-readable reason from pingwa, if any."""
         super().__init__(message or "webhook rejected")
         self.message = message
+
+
+class _VerifyFailed(Exception):
+    """Internal: the verify loop failed with a user-facing reason string."""
+
+    def __init__(self, reason: str) -> None:
+        """Store the error key to surface on the register form."""
+        super().__init__(reason)
+        self.reason = reason

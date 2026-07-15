@@ -3,19 +3,48 @@
     "step": {
       "user": {
         "title": "Connect pingwa",
-        "description": "Paste your pingwa API key (starts with `pw_`). Get one at pingwa.dev. Home Assistant must be reachable from the public internet over HTTPS (Nabu Casa Cloud or a reverse proxy) so pingwa can deliver replies.",
+        "description": "How would you like to connect? Register with your WhatsApp number to get a new pingwa account, or paste an existing pingwa API key.",
+        "menu_options": {
+          "register": "Register with my WhatsApp number",
+          "apikey": "I already have a pingwa API key"
+        }
+      },
+      "register": {
+        "title": "Register with WhatsApp",
+        "description": "Enter your WhatsApp phone number in international format (for example +48555000123). pingwa will send you a confirmation on WhatsApp.",
+        "data": {
+          "phone": "WhatsApp phone number"
+        }
+      },
+      "apikey": {
+        "title": "Paste your pingwa API key",
+        "description": "Paste your pingwa API key (starts with `pw_`). Get one at pingwa.dev.",
         "data": {
           "api_key": "pingwa API key"
         }
+      },
+      "webhook_url": {
+        "title": "Public URL for Home Assistant",
+        "description": "Home Assistant needs a public HTTPS URL so pingwa can deliver replies. Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. {reason}",
+        "data": {
+          "base_url": "Public HTTPS URL"
+        }
       }
     },
+    "progress": {
+      "verifying": "Open WhatsApp and confirm your number to finish connecting pingwa.\n\nOn this device, tap the link {wa_link}. On another device, open {qr_svg} and scan the QR code. Either way, send the verification code {verify_code}. Waiting for confirmation…"
+    },
     "error": {
+      "invalid_phone": "That phone number was rejected. Enter it in international format, for example +48555000123.",
+      "rate_limited": "Too many attempts. Wait a moment and try again.",
       "invalid_auth": "That API key was rejected. Check it starts with `pw_` and is copied in full.",
       "cannot_connect": "Could not reach pingwa. Check your internet connection and try again.",
-      "webhook_rejected": "pingwa refused the webhook URL: {reason} pingwa requires a public HTTPS URL for your Home Assistant. Enable Home Assistant Cloud (Nabu Casa) or put HA behind an HTTPS reverse proxy, then retry. An internal address (homeassistant.local without public HTTPS) will be rejected."
+      "webhook_rejected": "pingwa refused the webhook URL: {reason} It must be a public HTTPS URL for your Home Assistant. Enable Home Assistant Cloud (Nabu Casa) or put HA behind an HTTPS reverse proxy, then retry. An internal address without public HTTPS will be rejected.",
+      "registration_expired": "The registration expired or could not be confirmed. Enter your WhatsApp number to try again."
     },
     "abort": {
-      "already_configured": "pingwa is already set up. Only one pingwa account can be connected."
+      "already_configured": "pingwa is already set up. Only one pingwa account can be connected.",
+      "cannot_connect": "Could not reach pingwa. Check your internet connection and try again."
     }
   },
   "services": {
