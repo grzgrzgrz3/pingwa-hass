@@ -66,6 +66,7 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         self._wa_link: str | None = None
         self._verify_code: str | None = None
         self._qr_svg: str | None = None
+        self._qr_png: str | None = None
         # Masked WhatsApp number captured from the verify poll.
         self._verified_phone: str | None = None
         # Verify polling task + its outcome.
@@ -110,6 +111,7 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         self._wa_link = reg.get("wa_link")
         self._verify_code = reg.get("verify_code")
         self._qr_svg = reg.get("qr_svg")
+        self._qr_png = reg.get("qr_png")
         if not self._reg_id or not self._claim_token:
             _LOGGER.error(
                 "pingwa registration response missing id/claim_token: %s",
@@ -140,6 +142,9 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
                 placeholders["verify_code"] = self._verify_code
             if self._qr_svg:
                 placeholders["qr_svg"] = self._qr_svg
+            # Inline PNG data-URI renders directly in the config-flow markdown;
+            # fall back to the svg link when the backend didn't supply it.
+            placeholders["qr_png"] = self._qr_png or self._qr_svg or ""
             return self.async_show_progress(
                 step_id="verify",
                 progress_action="verifying",

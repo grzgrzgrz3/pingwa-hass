@@ -36,6 +36,7 @@ def _reg_body() -> dict:
         "verify_code": "482913",
         "wa_link": "https://wa.me/1234?text=verify",
         "qr_svg": f"{API_BASE}/v1/registrations/{REG_ID}/qr.svg",
+        "qr_png": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
         "poll": f"{API_BASE}/v1/registrations/{REG_ID}",
         "claim": f"{API_BASE}/v1/registrations/{REG_ID}/claim",
         "expires_at": "2026-07-15T01:00:00Z",
@@ -117,6 +118,9 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
         # Runtime placeholders drive the WhatsApp confirmation UI.
         assert result["description_placeholders"]["verify_code"] == "482913"
         assert result["description_placeholders"]["wa_link"]
+        assert result["description_placeholders"]["qr_png"].startswith(
+            "data:image/png;base64,"
+        )
 
         # Progress finishes -> confirm step shows the masked phone.
         result = await _advance_progress(hass, result)

@@ -29,7 +29,7 @@
       }
     },
     "progress": {
-      "verifying": "Open WhatsApp to finish connecting pingwa.\n\nOn this device, tap the link {wa_link}. On another device, open {qr_svg} and scan the QR code. Either way, send the verification code {verify_code} from the WhatsApp number you want to use. Waiting for confirmation…"
+      "verifying": "Confirm on WhatsApp to finish connecting.\n\n**[Tap to open WhatsApp]({wa_link})** — this sends your code automatically.\n\nOr message the code yourself: **{verify_code}**\n\nOn a computer? Scan this QR with your phone, then send from the number you want to use:\n\n![Scan to open WhatsApp]({qr_png})"
     },
     "error": {
       "rate_limited": "Too many attempts. Wait a moment and try again.",
