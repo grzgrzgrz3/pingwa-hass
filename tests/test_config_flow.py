@@ -19,7 +19,13 @@ from custom_components.pingwa.const import (
     DOMAIN,
 )
 
-from .conftest import API_BASE
+from .conftest import (
+    API_BASE,
+    API_KEY,
+    PINGWA_WEBHOOK_ID,
+    WEBHOOK_ID,
+    WEBHOOK_SECRET,
+)
 
 EXTERNAL_URL = "https://ha.example.com"
 
@@ -474,6 +480,198 @@ async def test_single_instance_abort(hass, config_entry) -> None:
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+
+# --- reconfigure -----------------------------------------------------------
+
+
+async def test_reconfigure_menu_shown(hass, config_entry) -> None:
+    """The reconfigure entry point shows the webhook/key menu."""
+    config_entry.add_to_hass(hass)
+
+    result = await config_entry.start_reconfigure_flow(hass)
+
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "reconfigure"
+    assert set(result["menu_options"]) == {
+        "reconfigure_webhook",
+        "reconfigure_key",
+    }
+
+
+async def test_reconfigure_webhook_happy(hass, config_entry, aioclient_mock) -> None:
+    """Changing the webhook URL registers a new subscription and deletes the old."""
+    config_entry.add_to_hass(hass)
+
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=201,
+        json={
+            "id": "wh_new",
+            "url": "https://tunnel.example/api/webhook/xyz",
+            "secret": "whsec_reconf",
+            "active": True,
+            "created_at": "2026-07-15T00:00:00Z",
+        },
+    )
+    aioclient_mock.delete(
+        f"{API_BASE}/v1/webhooks/{PINGWA_WEBHOOK_ID}", status=200
+    )
+
+    result = await config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_webhook"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_webhook"
+
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"base_url": "https://tunnel.example/"}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+
+    data = config_entry.data
+    assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_new"
+    assert data[CONF_WEBHOOK_SECRET] == "whsec_reconf"
+    # HA-side webhook id is unchanged (reuses the existing one).
+    assert data[CONF_WEBHOOK_ID] == WEBHOOK_ID
+    assert data[CONF_API_KEY] == API_KEY
+
+    # New subscription registered at the reused HA webhook path.
+    reg_body = _find_call(aioclient_mock, "POST", f"{API_BASE}/v1/webhooks")
+    assert reg_body["url"] == f"https://tunnel.example/api/webhook/{WEBHOOK_ID}"
+
+    # OLD subscription was DELETEd.
+    delete_urls = [
+        str(u)
+        for m, u, _b, _h in aioclient_mock.mock_calls
+        if m == "DELETE"
+    ]
+    assert f"{API_BASE}/v1/webhooks/{PINGWA_WEBHOOK_ID}" in delete_urls
+
+
+async def test_reconfigure_webhook_delete_error_ignored(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A failing DELETE of the old subscription does not block the update."""
+    config_entry.add_to_hass(hass)
+
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=201,
+        json={"id": "wh_new", "secret": "whsec_reconf"},
+    )
+    aioclient_mock.delete(
+        f"{API_BASE}/v1/webhooks/{PINGWA_WEBHOOK_ID}",
+        exc=aiohttp.ClientError("boom"),
+    )
+
+    result = await config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_webhook"}
+    )
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"base_url": "https://tunnel.example"}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert config_entry.data[CONF_PINGWA_WEBHOOK_ID] == "wh_new"
+
+
+async def test_reconfigure_webhook_rejected(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A 422 registering the new URL re-shows the form with the reason."""
+    config_entry.add_to_hass(hass)
+
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=422,
+        json={
+            "error": "invalid_url",
+            "message": "URL must be a public HTTPS address.",
+            "action": "Expose HA over HTTPS.",
+        },
+    )
+
+    result = await config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_webhook"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"base_url": "http://192.168.1.5:8123"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_webhook"
+    assert result["errors"] == {"base": "webhook_rejected"}
+    assert (
+        result["description_placeholders"]["reason"]
+        == "URL must be a public HTTPS address."
+    )
+    # Entry unchanged.
+    assert config_entry.data[CONF_PINGWA_WEBHOOK_ID] == PINGWA_WEBHOOK_ID
+    assert config_entry.data[CONF_WEBHOOK_SECRET] == WEBHOOK_SECRET
+
+
+async def test_reconfigure_key_happy(hass, config_entry, aioclient_mock) -> None:
+    """Changing the API key validates it and updates the entry."""
+    config_entry.add_to_hass(hass)
+
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
+
+    result = await config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_key"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_key"
+
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_API_KEY: "pw_rotated"}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+
+    data = config_entry.data
+    assert data[CONF_API_KEY] == "pw_rotated"
+    # Everything else unchanged.
+    assert data[CONF_WEBHOOK_ID] == WEBHOOK_ID
+    assert data[CONF_PINGWA_WEBHOOK_ID] == PINGWA_WEBHOOK_ID
+    assert data[CONF_WEBHOOK_SECRET] == WEBHOOK_SECRET
+
+
+async def test_reconfigure_key_invalid_auth(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A 401 validating the new key re-shows the form with invalid_auth."""
+    config_entry.add_to_hass(hass)
+
+    aioclient_mock.get(f"{API_BASE}/v1/me", status=401)
+
+    result = await config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_key"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "pw_bad"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_key"
+    assert result["errors"] == {"base": "invalid_auth"}
+    # Entry unchanged.
+    assert config_entry.data[CONF_API_KEY] == API_KEY
 
 
 # --- helpers ---------------------------------------------------------------

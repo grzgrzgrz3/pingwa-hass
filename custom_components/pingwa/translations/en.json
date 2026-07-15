@@ -26,6 +26,28 @@
         "data": {
           "base_url": "Public HTTPS URL"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure pingwa",
+        "description": "What would you like to change?",
+        "menu_options": {
+          "reconfigure_webhook": "Change the public webhook URL",
+          "reconfigure_key": "Change the pingwa API key"
+        }
+      },
+      "reconfigure_webhook": {
+        "title": "Change the public webhook URL",
+        "description": "Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. A new webhook subscription is registered with pingwa and the old one is removed. {reason}",
+        "data": {
+          "base_url": "Public HTTPS URL"
+        }
+      },
+      "reconfigure_key": {
+        "title": "Change the pingwa API key",
+        "description": "Paste a new pingwa API key (starts with `pw_`). It is validated before being saved.",
+        "data": {
+          "api_key": "pingwa API key"
+        }
       }
     },
     "progress": {
@@ -41,7 +63,8 @@
       "already_configured": "pingwa is already set up. Only one pingwa account can be connected.",
       "cannot_connect": "Could not reach pingwa. Check your internet connection and try again.",
       "rate_limited": "Too many attempts. Wait a moment and try again.",
-      "registration_expired": "The registration expired or could not be confirmed. Start the flow again to retry."
+      "registration_expired": "The registration expired or could not be confirmed. Start the flow again to retry.",
+      "reconfigure_successful": "pingwa was reconfigured successfully."
     }
   },
   "services": {

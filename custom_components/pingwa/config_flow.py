@@ -318,6 +318,127 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=description_placeholders,
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Reconfigure entry point: choose what to change (webhook URL or key)."""
+        return self.async_show_menu(
+            step_id="reconfigure",
+            menu_options=["reconfigure_webhook", "reconfigure_key"],
+        )
+
+    async def async_step_reconfigure_webhook(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the public webhook URL: register a new subscription."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        reason: str | None = None
+
+        if user_input is not None:
+            base_url = user_input["base_url"].strip().rstrip("/")
+            url = base_url + webhook.async_generate_path(
+                entry.data[CONF_WEBHOOK_ID]
+            )
+            session = async_get_clientsession(self.hass)
+            try:
+                registration = await _register_webhook(
+                    session,
+                    entry.data[CONF_API_BASE],
+                    entry.data[CONF_API_KEY],
+                    url,
+                )
+            except WebhookRejected as err:
+                errors["base"] = "webhook_rejected"
+                reason = err.message
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            else:
+                pingwa_webhook_id = registration.get("id")
+                secret = registration.get("secret")
+                if not pingwa_webhook_id or not secret:
+                    _LOGGER.error(
+                        "pingwa webhook registration response missing "
+                        "id/secret: %s",
+                        list(registration),
+                    )
+                    return self.async_abort(reason="cannot_connect")
+
+                # Best-effort delete of the OLD subscription: ignore failures.
+                await self._delete_pingwa_webhook(
+                    entry.data[CONF_API_BASE],
+                    entry.data[CONF_API_KEY],
+                    entry.data[CONF_PINGWA_WEBHOOK_ID],
+                )
+
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data={
+                        **entry.data,
+                        CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
+                        CONF_WEBHOOK_SECRET: secret,
+                    },
+                )
+
+        description_placeholders: dict[str, str] | None = None
+        if reason:
+            description_placeholders = {"reason": reason}
+
+        return self.async_show_form(
+            step_id="reconfigure_webhook",
+            data_schema=STEP_WEBHOOK_URL_SCHEMA,
+            errors=errors,
+            description_placeholders=description_placeholders,
+        )
+
+    async def async_step_reconfigure_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the API key: validate it, then update the entry."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            api_key = user_input[CONF_API_KEY].strip()
+            session = async_get_clientsession(self.hass)
+            try:
+                await _validate_api_key(
+                    session, entry.data[CONF_API_BASE], api_key
+                )
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data={**entry.data, CONF_API_KEY: api_key},
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure_key",
+            data_schema=STEP_APIKEY_SCHEMA,
+            errors=errors,
+        )
+
+    async def _delete_pingwa_webhook(
+        self, api_base: str, api_key: str, pingwa_webhook_id: str
+    ) -> None:
+        """Best-effort DELETE of a pingwa webhook subscription (ignore errors)."""
+        session = async_get_clientsession(self.hass)
+        url = f"{api_base}/v1/webhooks/{pingwa_webhook_id}"
+        headers = {"Authorization": f"Bearer {api_key}"}
+        try:
+            async with session.delete(
+                url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)
+            ) as resp:
+                if resp.status not in (200, 404):
+                    _LOGGER.debug(
+                        "pingwa webhook delete returned status %s", resp.status
+                    )
+        except (TimeoutError, aiohttp.ClientError) as err:
+            _LOGGER.debug("pingwa webhook delete failed (ignored): %s", err)
+
     def _create_entry_from_webhook(
         self, registration: dict[str, Any]
     ) -> ConfigFlowResult:
