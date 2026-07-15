@@ -12,7 +12,7 @@
     "error": {
       "invalid_auth": "That API key was rejected. Check it starts with `pw_` and is copied in full.",
       "cannot_connect": "Could not reach pingwa. Check your internet connection and try again.",
-      "webhook_rejected": "pingwa refused the webhook URL: {reason} pingwa requires a public HTTPS URL for your Home Assistant. Enable Home Assistant Cloud (Nabu Casa) or put HA behind an HTTPS reverse proxy, then retry. (An internal address such as http://homeassistant.local will be rejected.)"
+      "webhook_rejected": "pingwa refused the webhook URL: {reason} pingwa requires a public HTTPS URL for your Home Assistant. Enable Home Assistant Cloud (Nabu Casa) or put HA behind an HTTPS reverse proxy, then retry. An internal address (homeassistant.local without public HTTPS) will be rejected."
     },
     "abort": {
       "already_configured": "pingwa is already set up. Only one pingwa account can be connected."
