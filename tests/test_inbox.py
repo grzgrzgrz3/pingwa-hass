@@ -66,7 +66,7 @@ def _poll_entry(cursor: str | None = "2026-07-15T09:00:00+00:00") -> MockConfigE
 
 
 async def test_poll_once_returns_messages_and_cursor(hass, aioclient_mock) -> None:
-    """_poll_once returns (messages, cursor) and sends since + wait + bearer."""
+    """_poll_once returns (messages, cursor, retry_after) + sends since/wait/bearer."""
     aioclient_mock.get(
         INBOX_URL,
         json={"messages": [INBOX_MSG], "cursor": "2026-07-15T10:00:00+00:00"},
@@ -75,10 +75,12 @@ async def test_poll_once_returns_messages_and_cursor(hass, aioclient_mock) -> No
     entry.add_to_hass(hass)
     poller = PingwaInboxPoller(hass, entry)
 
-    messages, cursor = await poller._poll_once()
+    messages, cursor, retry_after = await poller._poll_once()
 
     assert messages == [INBOX_MSG]
     assert cursor == "2026-07-15T10:00:00+00:00"
+    # No Retry-After header -> no server-imposed reconnect delay (dormant).
+    assert retry_after is None
 
     method, url, _data, headers = aioclient_mock.mock_calls[-1]
     assert method == "GET"
@@ -98,6 +100,91 @@ async def test_poll_once_no_cursor_omits_since(hass, aioclient_mock) -> None:
 
     _method, url, _data, _headers = aioclient_mock.mock_calls[-1]
     assert "since" not in url.query
+
+
+async def test_poll_once_reads_retry_after_header(hass, aioclient_mock) -> None:
+    """A Retry-After header on a 200 is surfaced as the reconnect delay."""
+    aioclient_mock.get(
+        INBOX_URL,
+        json={"messages": [], "cursor": None},
+        headers={"Retry-After": "45"},
+    )
+    entry = _poll_entry()
+    entry.add_to_hass(hass)
+    poller = PingwaInboxPoller(hass, entry)
+
+    _messages, _cursor, retry_after = await poller._poll_once()
+
+    assert retry_after == 45
+
+
+async def test_poll_once_429_with_retry_after_is_not_an_error(
+    hass, aioclient_mock
+) -> None:
+    """A 429 carrying Retry-After returns a delay (throttle), does not raise."""
+    aioclient_mock.get(
+        INBOX_URL, status=429, headers={"Retry-After": "120"}, json={}
+    )
+    entry = _poll_entry()
+    entry.add_to_hass(hass)
+    poller = PingwaInboxPoller(hass, entry)
+
+    messages, cursor, retry_after = await poller._poll_once()
+
+    assert messages == []
+    assert cursor is None
+    assert retry_after == 120
+
+
+async def test_poll_once_429_without_retry_after_raises(
+    hass, aioclient_mock
+) -> None:
+    """A bare 429 (no Retry-After) is a transient error -> backoff retry."""
+    from custom_components.pingwa.inbox import PingwaInboxError
+
+    aioclient_mock.get(INBOX_URL, status=429, json={})
+    entry = _poll_entry()
+    entry.add_to_hass(hass)
+    poller = PingwaInboxPoller(hass, entry)
+
+    with pytest.raises(PingwaInboxError):
+        await poller._poll_once()
+
+
+async def test_run_honors_retry_after_between_polls(hass, aioclient_mock) -> None:
+    """After a Retry-After the loop waits it out before polling again."""
+    from pytest_homeassistant_custom_component.test_util.aiohttp import (
+        AiohttpClientMockResponse,
+    )
+
+    events = async_capture_events(hass, EVENT_REPLY)
+    calls = {"n": 0}
+
+    async def _side_effect(method, url, data):
+        calls["n"] += 1
+        # Deliver once, with a long Retry-After: the loop must then park in the
+        # reconnect wait rather than immediately polling again.
+        return AiohttpClientMockResponse(
+            method="GET",
+            url=INBOX_URL,
+            status=200,
+            json={"messages": [INBOX_MSG], "cursor": "2026-07-15T10:00:00+00:00"},
+            headers={"Retry-After": "3600"},
+        )
+
+    aioclient_mock.get(INBOX_URL, side_effect=_side_effect)
+    entry = _poll_entry()
+    entry.add_to_hass(hass)
+    poller = PingwaInboxPoller(hass, entry)
+
+    poller.start()
+    await _wait_for(lambda: len(events) == 1)
+    # Give the loop a beat; it must be parked in the Retry-After wait, so no
+    # second poll fires.
+    await asyncio.sleep(0.05)
+    assert calls["n"] == 1
+
+    await poller.async_stop()
 
 
 async def test_fire_reply_maps_inbox_fields(hass, aioclient_mock) -> None:

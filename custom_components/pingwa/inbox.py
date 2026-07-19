@@ -37,6 +37,28 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Upper bound on a server-supplied Retry-After (seconds), so a bad/huge value
+# can never park the loop effectively forever.
+MAX_RETRY_AFTER = 3600
+
+
+def _parse_retry_after(value: str | None) -> int | None:
+    """Parse a Retry-After header (delta-seconds only) into a clamped int.
+
+    We only ever emit delta-seconds from pingwa, so an HTTP-date or garbage is
+    treated as absent. This is the seam that lets the server throttle poll
+    clients per tier in the future without any client change — today the server
+    sends no Retry-After, so this stays dormant (returns None).
+    """
+    if value is None:
+        return None
+    try:
+        seconds = int(value.strip())
+    except (AttributeError, ValueError):
+        return None
+    return max(0, min(seconds, MAX_RETRY_AFTER))
+
+
 # Maps each EVENT_REPLY field to the GET /v1/inbox message key it comes from.
 # `window_open` has no inbox equivalent (webhook-only) and is handled below.
 _INBOX_FIELD_MAP = {
@@ -99,7 +121,7 @@ class PingwaInboxPoller:
         backoff = INBOX_INITIAL_BACKOFF
         while True:
             try:
-                messages, cursor = await self._poll_once()
+                messages, cursor, retry_after = await self._poll_once()
             except asyncio.CancelledError:
                 raise
             except Exception as err:  # noqa: BLE001 - loop must never die
@@ -118,9 +140,24 @@ class PingwaInboxPoller:
             if cursor and cursor != self._cursor:
                 self._cursor = cursor
                 self._persist_cursor(cursor)
+            if retry_after:
+                # Server asked us to slow down (future per-tier throttling).
+                # Dormant while the server sends no Retry-After.
+                _LOGGER.debug(
+                    "pingwa inbox: honoring Retry-After %ss", retry_after
+                )
+                await asyncio.sleep(retry_after)
 
-    async def _poll_once(self) -> tuple[list[dict[str, Any]], str | None]:
-        """Long-poll GET /v1/inbox once. Return (messages, next cursor)."""
+    async def _poll_once(
+        self,
+    ) -> tuple[list[dict[str, Any]], str | None, int | None]:
+        """Long-poll GET /v1/inbox once.
+
+        Returns (messages, next cursor, retry_after). ``retry_after`` is a
+        server-requested delay (seconds) before the next poll, or None. A 429
+        that carries Retry-After is treated as throttling (not an error) so it
+        does not trip the error backoff.
+        """
         session = async_get_clientsession(self.hass)
         params: dict[str, Any] = {"wait": INBOX_WAIT}
         if self._cursor:
@@ -132,6 +169,11 @@ class PingwaInboxPoller:
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=INBOX_WAIT + INBOX_HTTP_MARGIN),
         ) as resp:
+            retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+            if resp.status == 429:
+                if retry_after is None:
+                    raise PingwaInboxError("GET /v1/inbox returned 429")
+                return [], None, retry_after
             if resp.status != 200:
                 raise PingwaInboxError(f"GET /v1/inbox returned {resp.status}")
             body = await resp.json()
@@ -139,7 +181,7 @@ class PingwaInboxPoller:
             raise PingwaInboxError("GET /v1/inbox body was not an object")
         messages = body.get("messages") or []
         cursor = body.get("cursor")
-        return messages, cursor
+        return messages, cursor, retry_after
 
     @callback
     def _fire_reply(self, message: dict[str, Any]) -> None:
