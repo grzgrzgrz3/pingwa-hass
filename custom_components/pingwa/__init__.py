@@ -26,16 +26,21 @@ from .const import (
     CONF_API_BASE,
     CONF_API_KEY,
     CONF_PINGWA_WEBHOOK_ID,
+    CONF_TRANSPORT,
     CONF_WEBHOOK_ID,
     CONF_WEBHOOK_SECRET,
+    DEFAULT_TRANSPORT,
     DOMAIN,
+    EVENT_FIELDS,
     EVENT_REPLY,
     MAX_BODY_BYTES,
     SERVICE_ASK,
     SIGNATURE_HEADER,
     SIGNATURE_PREFIX,
+    TRANSPORT_POLL,
 )
 from .coordinator import PingwaCoordinator
+from .inbox import PingwaInboxPoller
 from .services import async_register_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,16 +51,6 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
 ]
 
-# Fields copied from the pingwa delivery payload into the HA event.
-_EVENT_FIELDS = (
-    "message_id",
-    "body",
-    "button_id",
-    "reply_to_message_id",
-    "window_open",
-    "created_at",
-)
-
 
 @dataclass(slots=True)
 class PingwaRuntimeData:
@@ -64,6 +59,8 @@ class PingwaRuntimeData:
     api_base: str
     api_key: str
     coordinator: PingwaCoordinator
+    # Only set in poll transport; None for the webhook transport.
+    poller: PingwaInboxPoller | None = None
 
 
 type PingwaConfigEntry = ConfigEntry[PingwaRuntimeData]
@@ -83,6 +80,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
         coordinator=coordinator,
     )
 
+    transport = entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT)
+    if transport == TRANSPORT_POLL:
+        # LAN-only HA: no public webhook. Long-poll GET /v1/inbox instead.
+        poller = PingwaInboxPoller(hass, entry)
+        poller.start()
+        entry.runtime_data.poller = poller
+        _LOGGER.debug("Started pingwa inbox poller (poll transport)")
+    else:
+        _setup_webhook(hass, entry)
+
+    async_register_services(hass)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    return True
+
+
+def _setup_webhook(hass: HomeAssistant, entry: PingwaConfigEntry) -> None:
+    """Register the inbound webhook for the webhook transport."""
     webhook_id: str = entry.data[CONF_WEBHOOK_ID]
     secret: str = entry.data[CONF_WEBHOOK_SECRET]
 
@@ -123,7 +138,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
             _LOGGER.warning("pingwa webhook: JSON body was not an object")
             return Response(status=400)
 
-        event_data = {field: payload.get(field) for field in _EVENT_FIELDS}
+        event_data = {field: payload.get(field) for field in EVENT_FIELDS}
         hass.bus.async_fire(EVENT_REPLY, event_data)
 
         # Return 200 quickly so pingwa does not retry.
@@ -141,19 +156,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
     )
     _LOGGER.debug("Registered pingwa webhook %s", webhook_id)
 
-    async_register_services(hass)
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    return True
-
 
 async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bool:
-    """Unload a config entry: unregister the webhook and delete it on pingwa."""
+    """Unload a config entry: tear down the active transport."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    webhook_id: str = entry.data[CONF_WEBHOOK_ID]
-    webhook.async_unregister(hass, webhook_id)
     hass.services.async_remove(DOMAIN, SERVICE_ASK)
+
+    poller = getattr(entry.runtime_data, "poller", None)
+    if poller is not None:
+        # Poll transport: cancel the loop. No remote subscription to delete.
+        await poller.async_stop()
+        return unload_ok
+
+    # Webhook transport: unregister the HA webhook and delete it on pingwa.
+    webhook.async_unregister(hass, entry.data[CONF_WEBHOOK_ID])
 
     api_base: str = entry.data[CONF_API_BASE]
     api_key: str = entry.data[CONF_API_KEY]

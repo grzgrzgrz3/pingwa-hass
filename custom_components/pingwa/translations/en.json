@@ -20,27 +20,25 @@
           "api_key": "pingwa API key"
         }
       },
-      "webhook_url": {
-        "title": "Public URL for Home Assistant",
-        "description": "Home Assistant needs a public HTTPS URL so pingwa can deliver replies. Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. {reason}",
-        "data": {
-          "base_url": "Public HTTPS URL"
-        }
-      },
       "reconfigure": {
         "title": "Reconfigure pingwa",
         "description": "What would you like to change?",
         "menu_options": {
-          "reconfigure_webhook": "Change the public webhook URL",
+          "reconfigure_webhook": "Use a public webhook (needs public HTTPS)",
+          "reconfigure_poll": "Use polling (works anywhere, no public URL)",
           "reconfigure_key": "Change the pingwa API key"
         }
       },
       "reconfigure_webhook": {
-        "title": "Change the public webhook URL",
-        "description": "Current webhook URL: {current_url}. Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. A new webhook subscription is registered with pingwa and the old one is removed. {reason}",
+        "title": "Use a public webhook",
+        "description": "Current webhook URL: {current_url}. Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. A new webhook subscription is registered with pingwa and any old one is removed. {reason}",
         "data": {
           "base_url": "Public HTTPS URL"
         }
+      },
+      "reconfigure_poll": {
+        "title": "Use polling",
+        "description": "Switch to polling: Home Assistant long-polls pingwa for replies, so no public HTTPS URL is needed. This works on any LAN-only Home Assistant. Submit to switch."
       },
       "reconfigure_key": {
         "title": "Change the pingwa API key",

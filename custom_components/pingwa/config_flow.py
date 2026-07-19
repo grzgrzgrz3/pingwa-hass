@@ -27,11 +27,14 @@ from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_API_BASE,
     CONF_API_KEY,
+    CONF_CURSOR,
     CONF_PINGWA_WEBHOOK_ID,
+    CONF_TRANSPORT,
     CONF_WEBHOOK_ID,
     CONF_WEBHOOK_SECRET,
     CONF_WEBHOOK_URL,
@@ -39,6 +42,8 @@ from .const import (
     DEFAULT_KEY_NAME,
     DOMAIN,
     POLL_INTERVAL,
+    TRANSPORT_POLL,
+    TRANSPORT_WEBHOOK,
     VERIFY_TIMEOUT,
 )
 
@@ -73,9 +78,9 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
         # Verify polling task + its outcome.
         self._verify_task: asyncio.Task[str] | None = None
         self._verify_error: str | None = None
-        # Webhook state carried across the shared finish/webhook_url steps.
+        # HA webhook id minted at finish (reused if the entry later switches
+        # to the webhook transport).
         self._webhook_id: str | None = None
-        self._webhook_reason: str | None = None
         # Full public URL registered with pingwa, stored in entry.data.
         self._webhook_url: str | None = None
 
@@ -258,7 +263,13 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_finish(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Register the inbound webhook using an auto-derived public URL."""
+        """Pick a transport and create the entry.
+
+        A public HTTPS URL gets the lower-latency webhook transport. Anything
+        else (LAN-only HA, or an auto-derived URL pingwa refuses) falls back to
+        the poll transport, which works everywhere without a public URL — so
+        onboarding never blocks on the user finding one.
+        """
         assert self._api_key is not None
         self._webhook_id = webhook.async_generate_id()
 
@@ -270,66 +281,33 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
             url = None
 
         if url is None or not _is_public_https(url):
-            return await self.async_step_webhook_url()
+            return self._create_poll_entry()
 
         session = async_get_clientsession(self.hass)
         try:
             registration = await _register_webhook(
                 session, self._api_base, self._api_key, url
             )
-        except WebhookRejected as err:
-            # Auto-derived URL was refused: fall back to asking the user.
-            self._webhook_reason = err.message
-            return await self.async_step_webhook_url()
+        except WebhookRejected:
+            # Auto-derived URL was refused: polling works without a public URL.
+            return self._create_poll_entry()
         except CannotConnect:
             return self.async_abort(reason="cannot_connect")
 
         self._webhook_url = url
         return self._create_entry_from_webhook(registration)
 
-    async def async_step_webhook_url(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Ask the user for a public HTTPS URL and register the webhook."""
-        assert self._api_key is not None
-        assert self._webhook_id is not None
-        errors: dict[str, str] = {}
-
-        if user_input is not None:
-            base_url = user_input["base_url"].strip().rstrip("/")
-            url = base_url + webhook.async_generate_path(self._webhook_id)
-            session = async_get_clientsession(self.hass)
-            try:
-                registration = await _register_webhook(
-                    session, self._api_base, self._api_key, url
-                )
-            except WebhookRejected as err:
-                errors["base"] = "webhook_rejected"
-                self._webhook_reason = err.message
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            else:
-                self._webhook_url = url
-                return self._create_entry_from_webhook(registration)
-
-        description_placeholders: dict[str, str] | None = None
-        if self._webhook_reason:
-            description_placeholders = {"reason": self._webhook_reason}
-
-        return self.async_show_form(
-            step_id="webhook_url",
-            data_schema=STEP_WEBHOOK_URL_SCHEMA,
-            errors=errors,
-            description_placeholders=description_placeholders,
-        )
-
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Reconfigure entry point: choose what to change (webhook URL or key)."""
+        """Reconfigure entry point: change transport or the API key."""
         return self.async_show_menu(
             step_id="reconfigure",
-            menu_options=["reconfigure_webhook", "reconfigure_key"],
+            menu_options=[
+                "reconfigure_webhook",
+                "reconfigure_poll",
+                "reconfigure_key",
+            ],
         )
 
     async def async_step_reconfigure_webhook(
@@ -369,22 +347,26 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
                     )
                     return self.async_abort(reason="cannot_connect")
 
-                # Best-effort delete of the OLD subscription: ignore failures.
-                await self._delete_pingwa_webhook(
-                    entry.data[CONF_API_BASE],
-                    entry.data[CONF_API_KEY],
-                    entry.data[CONF_PINGWA_WEBHOOK_ID],
-                )
+                # Best-effort delete of the OLD subscription (only if the entry
+                # already had one — a poll entry switching to webhook has none).
+                old_pingwa_webhook_id = entry.data.get(CONF_PINGWA_WEBHOOK_ID)
+                if old_pingwa_webhook_id:
+                    await self._delete_pingwa_webhook(
+                        entry.data[CONF_API_BASE],
+                        entry.data[CONF_API_KEY],
+                        old_pingwa_webhook_id,
+                    )
 
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data={
-                        **entry.data,
-                        CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
-                        CONF_WEBHOOK_SECRET: secret,
-                        CONF_WEBHOOK_URL: url,
-                    },
-                )
+                data = {
+                    **entry.data,
+                    CONF_TRANSPORT: TRANSPORT_WEBHOOK,
+                    CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
+                    CONF_WEBHOOK_SECRET: secret,
+                    CONF_WEBHOOK_URL: url,
+                }
+                # Leaving poll mode: the inbox cursor no longer applies.
+                data.pop(CONF_CURSOR, None)
+                return self.async_update_reload_and_abort(entry, data=data)
 
         current_url = entry.data.get(CONF_WEBHOOK_URL) or "not set"
         description_placeholders: dict[str, str] = {"current_url": current_url}
@@ -396,6 +378,41 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=STEP_WEBHOOK_URL_SCHEMA,
             errors=errors,
             description_placeholders=description_placeholders,
+        )
+
+    async def async_step_reconfigure_poll(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Switch the entry to the poll transport (works without a public URL)."""
+        entry = self._get_reconfigure_entry()
+
+        if user_input is not None:
+            # Best-effort delete of any existing remote webhook subscription.
+            old_pingwa_webhook_id = entry.data.get(CONF_PINGWA_WEBHOOK_ID)
+            if old_pingwa_webhook_id:
+                await self._delete_pingwa_webhook(
+                    entry.data[CONF_API_BASE],
+                    entry.data[CONF_API_KEY],
+                    old_pingwa_webhook_id,
+                )
+
+            data = {**entry.data, CONF_TRANSPORT: TRANSPORT_POLL}
+            # Drop webhook artefacts; start the cursor at "now" so old replies
+            # are not replayed.
+            for key in (
+                CONF_PINGWA_WEBHOOK_ID,
+                CONF_WEBHOOK_SECRET,
+                CONF_WEBHOOK_URL,
+            ):
+                data.pop(key, None)
+            data[CONF_CURSOR] = dt_util.utcnow().isoformat()
+            return self.async_update_reload_and_abort(entry, data=data)
+
+        current = entry.data.get(CONF_TRANSPORT, TRANSPORT_WEBHOOK)
+        return self.async_show_form(
+            step_id="reconfigure_poll",
+            data_schema=vol.Schema({}),
+            description_placeholders={"current": current},
         )
 
     async def async_step_reconfigure_key(
@@ -469,10 +486,30 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
             data={
                 CONF_API_KEY: self._api_key,
                 CONF_API_BASE: self._api_base,
+                CONF_TRANSPORT: TRANSPORT_WEBHOOK,
                 CONF_WEBHOOK_ID: self._webhook_id,
                 CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
                 CONF_WEBHOOK_SECRET: secret,
                 CONF_WEBHOOK_URL: self._webhook_url,
+            },
+        )
+
+    def _create_poll_entry(self) -> ConfigFlowResult:
+        """Create a poll-transport entry (no public URL required).
+
+        The cursor starts at "now" so the first poll does not replay history.
+        A HA webhook id is still generated so a later switch to the webhook
+        transport can reuse a stable path.
+        """
+        assert self._api_key is not None
+        return self.async_create_entry(
+            title="pingwa (WhatsApp)",
+            data={
+                CONF_API_KEY: self._api_key,
+                CONF_API_BASE: self._api_base,
+                CONF_TRANSPORT: TRANSPORT_POLL,
+                CONF_WEBHOOK_ID: self._webhook_id or webhook.async_generate_id(),
+                CONF_CURSOR: dt_util.utcnow().isoformat(),
             },
         )
 

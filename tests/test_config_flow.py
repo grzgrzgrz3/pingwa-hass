@@ -13,11 +13,15 @@ from homeassistant.data_entry_flow import FlowResultType
 from custom_components.pingwa.const import (
     CONF_API_BASE,
     CONF_API_KEY,
+    CONF_CURSOR,
     CONF_PINGWA_WEBHOOK_ID,
+    CONF_TRANSPORT,
     CONF_WEBHOOK_ID,
     CONF_WEBHOOK_SECRET,
     CONF_WEBHOOK_URL,
     DOMAIN,
+    TRANSPORT_POLL,
+    TRANSPORT_WEBHOOK,
 )
 
 from .conftest import (
@@ -144,6 +148,7 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
     data = result["data"]
     assert data[CONF_API_KEY] == "pw_claimed"
     assert data[CONF_API_BASE] == API_BASE
+    assert data[CONF_TRANSPORT] == TRANSPORT_WEBHOOK
     assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_42"
     assert data[CONF_WEBHOOK_SECRET] == "whsec_new"
     assert data[CONF_WEBHOOK_ID]
@@ -253,6 +258,7 @@ async def test_apikey_happy_path(hass, aioclient_mock) -> None:
     assert result["type"] is FlowResultType.CREATE_ENTRY
     data = result["data"]
     assert data[CONF_API_KEY] == "pw_valid"
+    assert data[CONF_TRANSPORT] == TRANSPORT_WEBHOOK
     assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_42"
 
     method, url, body, headers = aioclient_mock.mock_calls[-1]
@@ -294,83 +300,46 @@ async def test_apikey_cannot_connect(hass, aioclient_mock) -> None:
     assert result["errors"] == {"base": "cannot_connect"}
 
 
-async def test_finish_no_public_url_asks_for_one(hass, aioclient_mock) -> None:
-    """No auto public URL -> webhook_url step -> 201 -> entry."""
+def _assert_poll_entry(data: dict) -> None:
+    """Assert a config entry is a valid poll-transport entry."""
+    from datetime import datetime
+
+    assert data[CONF_TRANSPORT] == TRANSPORT_POLL
+    # A cursor initialised to "now" (tz-aware ISO-8601) so old history is not
+    # replayed on first poll.
+    cursor = data[CONF_CURSOR]
+    parsed = datetime.fromisoformat(cursor)
+    assert parsed.tzinfo is not None
+    # No webhook artefacts leak into a poll entry.
+    assert CONF_WEBHOOK_SECRET not in data
+    assert CONF_PINGWA_WEBHOOK_ID not in data
+    assert CONF_WEBHOOK_URL not in data
+
+
+async def test_finish_no_public_url_creates_poll_entry(hass, aioclient_mock) -> None:
+    """No public URL -> poll transport (no webhook POST, no URL form)."""
     aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
-    aioclient_mock.post(
-        f"{API_BASE}/v1/webhooks",
-        status=201,
-        json={
-            "id": "wh_99",
-            "url": "https://tunnel.example/api/webhook/xyz",
-            "secret": "whsec_manual",
-            "active": True,
-            "created_at": "2026-07-15T00:00:00Z",
-        },
-    )
 
     # No external/internal URL known: async_generate_url(allow_internal=False)
-    # raises NoURLAvailableError.
+    # raises NoURLAvailableError -> poll transport.
     result = await _init_flow(hass, external_url=None)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "apikey"}
     )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "pw_valid"}
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "webhook_url"
-
     with patch("custom_components.pingwa.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"base_url": "https://tunnel.example/"}
+            result["flow_id"], {CONF_API_KEY: "pw_valid"}
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     data = result["data"]
-    assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_99"
-    assert data[CONF_WEBHOOK_SECRET] == "whsec_manual"
+    assert data[CONF_API_KEY] == "pw_valid"
+    _assert_poll_entry(data)
 
-    method, url, body, headers = aioclient_mock.mock_calls[-1]
-    if isinstance(body, (bytes, str)):
-        body = json.loads(body)
-    assert body["url"] == (
-        f"https://tunnel.example/api/webhook/{data[CONF_WEBHOOK_ID]}"
-    )
-
-
-async def test_webhook_url_rejected(hass, aioclient_mock) -> None:
-    """A 422 on the manual URL re-shows webhook_url with the reason."""
-    aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
-    aioclient_mock.post(
-        f"{API_BASE}/v1/webhooks",
-        status=422,
-        json={
-            "error": "invalid_url",
-            "message": "URL must be a public HTTPS address.",
-            "action": "Expose your Home Assistant over HTTPS.",
-        },
-    )
-
-    result = await _init_flow(hass, external_url=None)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"next_step_id": "apikey"}
-    )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "pw_valid"}
-    )
-    assert result["step_id"] == "webhook_url"
-
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"base_url": "http://192.168.1.5:8123"}
-    )
-
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "webhook_url"
-    assert result["errors"] == {"base": "webhook_rejected"}
-    assert (
-        result["description_placeholders"]["reason"]
-        == "URL must be a public HTTPS address."
+    # No webhook was registered with pingwa.
+    assert not any(
+        m == "POST" and str(u) == f"{API_BASE}/v1/webhooks"
+        for m, u, _b, _h in aioclient_mock.mock_calls
     )
 
 
@@ -412,8 +381,10 @@ async def test_claim_expired_at_confirm(hass, aioclient_mock) -> None:
     assert result["step_id"] == "verify"
 
 
-async def test_finish_webhook_rejected_falls_back(hass, aioclient_mock) -> None:
-    """A 422 on the auto-derived URL falls back to the manual webhook_url step."""
+async def test_finish_webhook_rejected_falls_back_to_poll(
+    hass, aioclient_mock
+) -> None:
+    """A 422 on the auto-derived URL falls back to the poll transport."""
     aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
     aioclient_mock.post(
         f"{API_BASE}/v1/webhooks",
@@ -425,56 +396,19 @@ async def test_finish_webhook_rejected_falls_back(hass, aioclient_mock) -> None:
         },
     )
 
-    # external_url is set, so finish auto-derives a public URL first.
+    # external_url is set, so finish auto-derives a public URL and tries the
+    # webhook first; on rejection it falls back to polling (works anywhere).
     result = await _init_flow(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "apikey"}
     )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "pw_valid"}
-    )
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_API_KEY: "pw_valid"}
+        )
 
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "webhook_url"
-    assert (
-        result["description_placeholders"]["reason"]
-        == "URL must be a public HTTPS address."
-    )
-
-
-async def test_webhook_url_cap_409(hass, aioclient_mock) -> None:
-    """A 409 (webhook cap) on the manual URL shows webhook_rejected."""
-    aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
-    aioclient_mock.post(
-        f"{API_BASE}/v1/webhooks",
-        status=409,
-        json={
-            "error": "webhook_limit",
-            "message": "Webhook limit reached (5).",
-            "action": "Delete an existing webhook first.",
-        },
-    )
-
-    result = await _init_flow(hass, external_url=None)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"next_step_id": "apikey"}
-    )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "pw_valid"}
-    )
-    assert result["step_id"] == "webhook_url"
-
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"base_url": "https://tunnel.example"}
-    )
-
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "webhook_url"
-    assert result["errors"] == {"base": "webhook_rejected"}
-    assert (
-        result["description_placeholders"]["reason"]
-        == "Webhook limit reached (5)."
-    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    _assert_poll_entry(result["data"])
 
 
 async def test_single_instance_abort(hass, config_entry) -> None:
@@ -500,6 +434,7 @@ async def test_reconfigure_menu_shown(hass, config_entry) -> None:
     assert result["step_id"] == "reconfigure"
     assert set(result["menu_options"]) == {
         "reconfigure_webhook",
+        "reconfigure_poll",
         "reconfigure_key",
     }
 
@@ -540,6 +475,7 @@ async def test_reconfigure_webhook_happy(hass, config_entry, aioclient_mock) -> 
     assert result["reason"] == "reconfigure_successful"
 
     data = config_entry.data
+    assert data[CONF_TRANSPORT] == TRANSPORT_WEBHOOK
     assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_new"
     assert data[CONF_WEBHOOK_SECRET] == "whsec_reconf"
     # HA-side webhook id is unchanged (reuses the existing one).
@@ -730,6 +666,86 @@ async def test_reconfigure_webhook_shows_current_url(
 
     assert result["type"] is FlowResultType.FORM
     assert result["description_placeholders"]["current_url"] == stored_url
+
+
+async def test_reconfigure_switch_to_poll(hass, config_entry, aioclient_mock) -> None:
+    """Switching a webhook entry to poll deletes the remote sub + drops fields."""
+    config_entry.add_to_hass(hass)
+    aioclient_mock.delete(
+        f"{API_BASE}/v1/webhooks/{PINGWA_WEBHOOK_ID}", status=200
+    )
+
+    result = await config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_poll"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_poll"
+
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+
+    _assert_poll_entry(config_entry.data)
+    assert config_entry.data[CONF_API_KEY] == API_KEY
+
+    # The old pingwa webhook subscription was DELETEd.
+    delete_urls = [
+        str(u) for m, u, _b, _h in aioclient_mock.mock_calls if m == "DELETE"
+    ]
+    assert f"{API_BASE}/v1/webhooks/{PINGWA_WEBHOOK_ID}" in delete_urls
+
+
+async def test_reconfigure_poll_to_webhook(hass, aioclient_mock) -> None:
+    """A poll entry can switch to webhook: registers a sub, no old sub to delete."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="pingwa (WhatsApp)",
+        unique_id="pingwa_account",
+        data={
+            CONF_API_KEY: API_KEY,
+            CONF_API_BASE: API_BASE,
+            CONF_WEBHOOK_ID: WEBHOOK_ID,
+            CONF_TRANSPORT: TRANSPORT_POLL,
+            CONF_CURSOR: "2026-07-15T09:00:00+00:00",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=201,
+        json={"id": "wh_from_poll", "secret": "whsec_fp"},
+    )
+
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_webhook"}
+    )
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"base_url": "https://tunnel.example"}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+
+    data = entry.data
+    assert data[CONF_TRANSPORT] == TRANSPORT_WEBHOOK
+    assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_from_poll"
+    assert data[CONF_WEBHOOK_SECRET] == "whsec_fp"
+    # Switching away from poll clears the cursor.
+    assert CONF_CURSOR not in data
+    # No DELETE: a poll entry had no remote subscription.
+    assert not any(m == "DELETE" for m, _u, _b, _h in aioclient_mock.mock_calls)
 
 
 # --- helpers ---------------------------------------------------------------

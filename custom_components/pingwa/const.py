@@ -10,6 +10,18 @@ DEFAULT_API_BASE = "https://pingwa.dev"
 # HA event fired when pingwa delivers an inbound (reply) message.
 EVENT_REPLY = "pingwa_reply"
 
+# Fields carried on the EVENT_REPLY event. Both transports (webhook + poll)
+# MUST fire this exact field set so downstream automations/services never see
+# a difference between them.
+EVENT_FIELDS = (
+    "message_id",
+    "body",
+    "button_id",
+    "reply_to_message_id",
+    "window_open",
+    "created_at",
+)
+
 # Config entry data keys.
 CONF_API_KEY = "api_key"
 CONF_API_BASE = "api_base"
@@ -19,6 +31,29 @@ CONF_WEBHOOK_SECRET = "webhook_secret"
 # Full public URL registered with pingwa for inbound deliveries. None for the
 # API-key-only path where no webhook was registered.
 CONF_WEBHOOK_URL = "webhook_url"
+
+# How inbound replies reach HA. "webhook": pingwa pushes to a public HTTPS URL
+# (lower latency, needs a public URL). "poll": HA long-polls GET /v1/inbox
+# (works on any LAN-only HA, no public URL required).
+CONF_TRANSPORT = "transport"
+TRANSPORT_WEBHOOK = "webhook"
+TRANSPORT_POLL = "poll"
+# Entries created before the poll transport existed have no CONF_TRANSPORT key;
+# they are always webhook installs.
+DEFAULT_TRANSPORT = TRANSPORT_WEBHOOK
+# ISO-8601 inbox cursor for the poll transport; persisted so replies are not
+# replayed across restarts. Absent for webhook installs.
+CONF_CURSOR = "cursor"
+
+# Poll transport tuning.
+# Long-poll wait requested from GET /v1/inbox (seconds); the server clamps it.
+INBOX_WAIT = 25
+# Extra HTTP client timeout on top of the long-poll wait so the request
+# outlives the server-side wait instead of racing it.
+INBOX_HTTP_MARGIN = 10
+# Error backoff bounds for the poll loop (seconds).
+INBOX_INITIAL_BACKOFF = 5.0
+INBOX_MAX_BACKOFF = 300.0
 
 # Delivery signature header sent by pingwa.
 SIGNATURE_HEADER = "X-Pingwa-Signature"

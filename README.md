@@ -15,21 +15,22 @@ It also provides:
 - a **`pingwa.ask` service** — send a question (optionally with up to 3
   buttons), wait for the answer, and get it back as service response data.
 
-## Requirements — read this first
+## Requirements
 
 - **Home Assistant 2024.12.0 or newer.**
 
-pingwa delivers replies to Home Assistant over an **outbound webhook**, so your
-Home Assistant instance **must be reachable from the public internet over
-HTTPS**. In practice that means one of:
+**No public URL required.** The integration receives WhatsApp replies using one
+of two transports, picked automatically at setup:
 
-- **Home Assistant Cloud (Nabu Casa)** — easiest, works out of the box, or
-- **A reverse proxy** (e.g. Nginx / Caddy / Cloudflare Tunnel) that terminates
-  HTTPS and forwards to Home Assistant.
+- **Polling** (default fallback) — Home Assistant long-polls pingwa for replies.
+  This works on **any** Home Assistant, including a LAN-only instance with no
+  Nabu Casa, reverse proxy, or tunnel. No inbound connectivity needed.
+- **Webhook** (used automatically when a public HTTPS URL is available) — pingwa
+  pushes replies to a Home Assistant webhook. Lower latency and lower load, so
+  it is preferred when Home Assistant is publicly reachable over HTTPS
+  (e.g. Home Assistant Cloud / Nabu Casa, or an HTTPS reverse proxy).
 
-An internal-only address such as `http://homeassistant.local:8123` **will not
-work** — pingwa rejects non-public, non-HTTPS webhook URLs. If setup fails with
-a "webhook rejected" error, this is why.
+You can switch transports any time via the integration's **Reconfigure** menu.
 
 ## Install via HACS (custom repository)
 
@@ -45,12 +46,15 @@ a "webhook rejected" error, this is why.
    [pingwa.dev](https://pingwa.dev/ha).
 2. In Home Assistant go to **Settings → Devices & Services → Add Integration**
    and search for **pingwa**.
-3. Paste your API key. The integration will:
-   - validate the key,
-   - generate a Home Assistant webhook URL,
-   - register that URL with pingwa.
-4. If you see a "webhook rejected" error, make sure your Home Assistant is
-   publicly reachable over HTTPS (see [Requirements](#requirements--read-this-first)).
+3. Connect on WhatsApp (or paste an existing API key). The integration then
+   picks a transport automatically:
+   - if Home Assistant has a public HTTPS URL, it registers a **webhook** with
+     pingwa (lower latency);
+   - otherwise it uses **polling**, which needs no public URL and works on a
+     LAN-only Home Assistant.
+
+To force a particular transport, use **Settings → Devices & Services → pingwa →
+Reconfigure** and choose "Use a public webhook" or "Use polling".
 
 Only one pingwa account can be connected per Home Assistant instance.
 
@@ -108,7 +112,7 @@ When a WhatsApp reply arrives, the integration fires an HA event named
 | `body` | text the user sent |
 | `button_id` | id of the tapped button, if any |
 | `reply_to_message_id` | the outbound message being replied to |
-| `window_open` | whether the 24h WhatsApp session window is open |
+| `window_open` | whether the 24h WhatsApp session window is open (webhook transport only; `null` in poll mode) |
 | `created_at` | timestamp of the reply |
 
 ### Example automation
@@ -136,14 +140,18 @@ automation:
 
 ## Known limitations
 
-- **Auto-deactivated subscriptions are silent.** If deliveries to your Home
-  Assistant fail repeatedly (e.g. your public URL breaks), pingwa retries with
-  backoff and eventually deactivates the webhook subscription. Home Assistant
-  currently gets no signal when that happens — no repair issue is raised yet.
-  If replies stop arriving, check your public URL and re-add the integration.
-- **Reply latency depends on webhook reachability.** Replies travel
-  pingwa → your public HTTPS endpoint → Home Assistant; a slow proxy or tunnel
-  adds latency to every `pingwa_reply` event.
+- **Webhook transport: auto-deactivated subscriptions are silent.** If
+  deliveries to your Home Assistant fail repeatedly (e.g. your public URL
+  breaks), pingwa retries with backoff and eventually deactivates the webhook
+  subscription. Home Assistant currently gets no signal when that happens — no
+  repair issue is raised yet. If replies stop arriving, check your public URL,
+  or switch to the polling transport via Reconfigure.
+- **Reply latency depends on the transport.** With the webhook transport,
+  replies travel pingwa → your public HTTPS endpoint → Home Assistant; a slow
+  proxy or tunnel adds latency. With polling, latency is bounded by the
+  long-poll cycle (typically a few seconds).
+- **`window_open` is webhook-only.** The polling transport does not carry the
+  WhatsApp-window flag on the `pingwa_reply` event; it is `null` in poll mode.
 - **Single account.** Only one pingwa account can be connected per Home
   Assistant instance.
 
