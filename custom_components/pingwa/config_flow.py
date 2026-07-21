@@ -24,7 +24,8 @@ import aiohttp
 import voluptuous as vol
 
 from homeassistant.components import webhook
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.util import dt as dt_util
@@ -57,13 +58,22 @@ STEP_WEBHOOK_URL_SCHEMA = vol.Schema({vol.Required("base_url"): str})
 UNIQUE_ID = "pingwa_account"
 
 
-class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
+class PingwaConfigFlow(
+    config_entry_oauth2_flow.AbstractOAuth2FlowHandler, domain=DOMAIN
+):
     """Handle the pingwa config flow."""
 
+    DOMAIN = DOMAIN
     VERSION = 1
+
+    @property
+    def logger(self) -> logging.Logger:
+        """Return the logger for the OAuth base handler."""
+        return _LOGGER
 
     def __init__(self) -> None:
         """Initialise per-flow state."""
+        super().__init__()
         self._api_base = DEFAULT_API_BASE
         self._api_key: str | None = None
         # Registration-by-phone state.
@@ -93,8 +103,24 @@ class PingwaConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_menu(
             step_id="user",
-            menu_options=["register", "apikey"],
+            menu_options=["oauth", "register", "apikey"],
         )
+
+    async def async_step_oauth(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Enter the OAuth2 browser flow (pingwa consent + Google + number picker)."""
+        return await self.async_step_pick_implementation()
+
+    async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
+        """Called by the OAuth base handler after a successful token exchange.
+
+        The access token IS the pingwa API key. Store it and continue to the
+        shared transport-setup step, exactly like the register/apikey paths.
+        """
+        self._api_key = data["token"]["access_token"]
+        self._api_base = DEFAULT_API_BASE
+        return await self.async_step_finish()
 
     async def async_step_register(
         self, user_input: dict[str, Any] | None = None
