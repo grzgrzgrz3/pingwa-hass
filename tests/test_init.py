@@ -52,6 +52,19 @@ def _mock_inbox_parked(aioclient_mock) -> None:
     aioclient_mock.get(INBOX_URL, side_effect=_park)
 
 
+async def test_async_setup_registers_oauth_implementation(hass):
+    from homeassistant.setup import async_setup_component
+    from homeassistant.helpers import config_entry_oauth2_flow
+    from custom_components.pingwa.const import DOMAIN
+
+    assert await async_setup_component(hass, DOMAIN, {})
+    impls = await config_entry_oauth2_flow.async_get_implementations(hass, DOMAIN)
+    assert len(impls) == 1
+    impl = next(iter(impls.values()))
+    assert impl.client_id == "home_assistant"
+    assert impl.client_secret == ""  # public client: no secret is sent
+
+
 async def test_setup_registers_service_and_entity(
     hass, config_entry, aioclient_mock
 ) -> None:

@@ -3,9 +3,10 @@
     "step": {
       "user": {
         "title": "Connect pingwa",
-        "description": "How would you like to connect? Register on WhatsApp to get a new pingwa account, or paste an existing pingwa API key.",
+        "description": "How would you like to connect? Sign in to link an existing pingwa account and pick a number, register a brand-new account on WhatsApp, or paste an existing pingwa API key.",
         "menu_options": {
-          "register": "Register on WhatsApp",
+          "oauth": "Sign in to pingwa (recommended)",
+          "register": "Register a new account on WhatsApp",
           "apikey": "I already have a pingwa API key"
         }
       },
@@ -62,7 +63,15 @@
       "cannot_connect": "Could not reach pingwa. Check your internet connection and try again.",
       "rate_limited": "Too many attempts. Wait a moment and try again.",
       "registration_expired": "The registration expired or could not be confirmed. Start the flow again to retry.",
-      "reconfigure_successful": "pingwa was reconfigured successfully."
+      "reconfigure_successful": "pingwa was reconfigured successfully.",
+      "no_url_available": "Home Assistant has no public URL for the sign-in redirect. Enable Home Assistant Cloud (Nabu Casa) or keep My Home Assistant on, or use \"Register a new account\" instead (no public URL needed).",
+      "user_rejected_authorize": "Sign-in was cancelled. Start again to retry. [{error}]",
+      "oauth_failed": "Could not finish sign-in with pingwa. Start again to retry.",
+      "oauth_timeout": "Sign-in with pingwa timed out. Start again to retry.",
+      "oauth_unauthorized": "pingwa rejected the sign-in. Start again to retry.",
+      "oauth_error": "Sign-in returned an unexpected response. Start again to retry.",
+      "authorize_url_timeout": "Timed out building the sign-in link. Start again to retry.",
+      "oauth_implementation_unavailable": "The pingwa sign-in provider is not available. Restart Home Assistant and try again."
     }
   },
   "entity": {

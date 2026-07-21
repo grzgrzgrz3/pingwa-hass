@@ -9,6 +9,8 @@ import aiohttp
 
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.setup import async_setup_component
 
 from custom_components.pingwa.const import (
     CONF_API_BASE,
@@ -37,6 +39,22 @@ EXTERNAL_URL = "https://ha.example.com"
 REG_URL = f"{API_BASE}/v1/registrations"
 REG_ID = "reg_1"
 CLAIM_TOKEN = "ct_secret"
+
+TOKEN_URL = f"{API_BASE}/oauth/token"
+# HA generates this redirect when external_url is set and My HA is off.
+OAUTH_REDIRECT = f"{EXTERNAL_URL}/auth/external/callback"
+
+
+def _find_call_full(aioclient_mock, method, url):
+    """Return (method, url, body-as-dict, headers) for the first matching call."""
+    for m, u, body, headers in aioclient_mock.mock_calls:
+        if m == method and str(u) == url:
+            if isinstance(body, (bytes, str)):
+                from urllib.parse import parse_qs
+                parsed = parse_qs(body.decode() if isinstance(body, bytes) else body)
+                body = {k: v[0] for k, v in parsed.items()}
+            return m, u, body, headers
+    raise AssertionError(f"no {method} {url} call")
 
 
 def _reg_body() -> dict:
@@ -68,7 +86,7 @@ async def _open_menu(hass):
     result = await _init_flow(hass)
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "user"
-    assert set(result["menu_options"]) == {"register", "apikey"}
+    assert set(result["menu_options"]) == {"oauth", "register", "apikey"}
     return result
 
 
@@ -411,6 +429,26 @@ async def test_finish_webhook_rejected_falls_back_to_poll(
     _assert_poll_entry(result["data"])
 
 
+def test_strings_have_oauth_menu_and_aborts():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "custom_components" / "pingwa"
+    for name in ("strings.json", "translations/en.json"):
+        data = json.loads((root / name).read_text())
+        cfg = data["config"]
+        assert cfg["step"]["user"]["menu_options"]["oauth"]
+        for reason in (
+            "no_url_available",
+            "user_rejected_authorize",
+            "oauth_failed",
+            "oauth_timeout",
+            "oauth_unauthorized",
+            "oauth_error",
+        ):
+            assert reason in cfg["abort"], f"{name} missing abort/{reason}"
+
+
 async def test_single_instance_abort(hass, config_entry) -> None:
     """A second flow aborts when pingwa is already configured."""
     config_entry.add_to_hass(hass)
@@ -419,6 +457,97 @@ async def test_single_instance_abort(hass, config_entry) -> None:
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+
+# --- oauth -----------------------------------------------------------------
+
+
+async def test_user_menu_offers_oauth(hass) -> None:
+    await async_setup_component(hass, DOMAIN, {})
+    result = await _init_flow(hass)
+    assert result["type"] is FlowResultType.MENU
+    assert "oauth" in result["menu_options"]
+
+
+async def _drive_oauth_to_callback(hass, hass_client_no_auth, *, query: str):
+    """Start the OAuth flow, ride the external step, hit the callback view."""
+    # The auth component registers /auth/external/callback (the OAuth redirect
+    # target). Without it the callback GET 404s.
+    await async_setup_component(hass, "auth", {})
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "oauth"}
+    )
+    assert result["type"] is FlowResultType.EXTERNAL_STEP
+
+    state = config_entry_oauth2_flow._encode_jwt(
+        hass, {"flow_id": result["flow_id"], "redirect_uri": OAUTH_REDIRECT}
+    )
+    client = await hass_client_no_auth()
+    resp = await client.get(f"/auth/external/callback?{query}&state={state}")
+    assert resp.status == 200
+    return result
+
+
+async def test_oauth_happy_path_creates_entry(
+    hass, hass_client_no_auth, aioclient_mock, current_request_with_host
+) -> None:
+    await async_setup_component(hass, DOMAIN, {})
+    hass.config.external_url = EXTERNAL_URL
+    hass.config.internal_url = None
+
+    aioclient_mock.post(
+        TOKEN_URL,
+        json={
+            "access_token": "pw_oauth_key",
+            "token_type": "Bearer",
+            "expires_in": 3153600000,
+            "scope": "send inbox",
+        },
+    )
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=201,
+        json={
+            "id": "wh_oauth",
+            "url": f"{EXTERNAL_URL}/api/webhook/z",
+            "secret": "whsec_oauth",
+            "active": True,
+            "created_at": "2026-07-15T00:00:00Z",
+        },
+    )
+
+    result = await _drive_oauth_to_callback(hass, hass_client_no_auth, query="code=abcd")
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    data = result["data"]
+    assert data[CONF_API_KEY] == "pw_oauth_key"
+    assert data[CONF_API_BASE] == API_BASE
+    assert data[CONF_TRANSPORT] == TRANSPORT_WEBHOOK
+    assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_oauth"
+
+    method, url, body, headers = _find_call_full(aioclient_mock, "POST", TOKEN_URL)
+    assert "code_verifier" in body
+    assert "client_secret" not in body
+
+
+async def test_oauth_rejected_aborts(
+    hass, hass_client_no_auth, aioclient_mock, current_request_with_host
+) -> None:
+    await async_setup_component(hass, DOMAIN, {})
+    hass.config.external_url = EXTERNAL_URL
+    hass.config.internal_url = None
+
+    result = await _drive_oauth_to_callback(
+        hass, hass_client_no_auth, query="error=access_denied"
+    )
+    result = await hass.config_entries.flow.async_configure(result["flow_id"])
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "user_rejected_authorize"
 
 
 # --- reconfigure -----------------------------------------------------------
