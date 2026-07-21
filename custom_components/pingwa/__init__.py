@@ -21,8 +21,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
+    AUTHORIZE_URL,
     CONF_API_BASE,
     CONF_API_KEY,
     CONF_PINGWA_WEBHOOK_ID,
@@ -34,9 +37,11 @@ from .const import (
     EVENT_FIELDS,
     EVENT_REPLY,
     MAX_BODY_BYTES,
+    OAUTH_CLIENT_ID,
     SERVICE_ASK,
     SIGNATURE_HEADER,
     SIGNATURE_PREFIX,
+    TOKEN_URL,
     TRANSPORT_POLL,
 )
 from .coordinator import PingwaCoordinator
@@ -64,6 +69,28 @@ class PingwaRuntimeData:
 
 
 type PingwaConfigEntry = ConfigEntry[PingwaRuntimeData]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the pingwa OAuth2 PKCE implementation (public client, no secret).
+
+    A static implementation (not application_credentials) so the user never
+    pastes a client id or secret: the client is public and PKCE-protected, so a
+    shipped secret would only leak. Mirrors the n8n node's public `pkce` client.
+    """
+    config_entry_oauth2_flow.async_register_implementation(
+        hass,
+        DOMAIN,
+        config_entry_oauth2_flow.LocalOAuth2ImplementationWithPkce(
+            hass,
+            DOMAIN,
+            OAUTH_CLIENT_ID,
+            client_secret="",
+            authorize_url=AUTHORIZE_URL,
+            token_url=TOKEN_URL,
+        ),
+    )
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bool:
