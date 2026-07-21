@@ -31,6 +31,7 @@ from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    AUTHORIZE_URL,
     CONF_API_BASE,
     CONF_API_KEY,
     CONF_CURSOR,
@@ -42,7 +43,9 @@ from .const import (
     DEFAULT_API_BASE,
     DEFAULT_KEY_NAME,
     DOMAIN,
+    OAUTH_CLIENT_ID,
     POLL_INTERVAL,
+    TOKEN_URL,
     TRANSPORT_POLL,
     TRANSPORT_WEBHOOK,
     VERIFY_TIMEOUT,
@@ -109,8 +112,26 @@ class PingwaConfigFlow(
     async def async_step_oauth(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Enter the OAuth2 browser flow (pingwa consent + Google + number picker)."""
-        return await self.async_step_pick_implementation()
+        """Enter the OAuth2 browser flow (pingwa consent + Google + number picker).
+
+        The public PKCE implementation is built here, per flow, rather than
+        registered once at component setup: Home Assistant does not run the
+        integration's ``async_setup`` before the first config flow (it only
+        imports the ``config_flow`` platform), so a setup-time registration is
+        absent on a fresh install and the flow would abort ``missing_configuration``.
+        A per-flow instance is also correct for PKCE — it mints a fresh
+        ``code_verifier`` for each authorization instead of reusing one for the
+        lifetime of the process.
+        """
+        self.flow_impl = config_entry_oauth2_flow.LocalOAuth2ImplementationWithPkce(
+            self.hass,
+            DOMAIN,
+            OAUTH_CLIENT_ID,
+            client_secret="",  # public client: no secret is sent
+            authorize_url=AUTHORIZE_URL,
+            token_url=TOKEN_URL,
+        )
+        return await self.async_step_auth()
 
     async def async_oauth_create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
         """Called by the OAuth base handler after a successful token exchange.
@@ -118,7 +139,10 @@ class PingwaConfigFlow(
         The access token IS the pingwa API key. Store it and continue to the
         shared transport-setup step, exactly like the register/apikey paths.
         """
-        self._api_key = data["token"]["access_token"]
+        api_key = data["token"].get("access_token")
+        if not api_key:
+            return self.async_abort(reason="oauth_error")
+        self._api_key = api_key
         self._api_base = DEFAULT_API_BASE
         return await self.async_step_finish()
 

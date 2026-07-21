@@ -450,20 +450,26 @@ def test_strings_have_oauth_menu_and_aborts():
 
 
 async def test_single_instance_abort(hass, config_entry) -> None:
-    """A second flow aborts when pingwa is already configured."""
+    """A second flow aborts when pingwa is already configured.
+
+    With ``single_config_entry`` in the manifest, HA blocks the second flow at
+    the framework level (reason ``single_instance_allowed``) before any step
+    runs — a stronger guard than the per-step unique_id check, which matters
+    because the OAuth path holds a flow open while the user is in the browser.
+    """
     config_entry.add_to_hass(hass)
 
     result = await _init_flow(hass)
 
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
+    assert result["reason"] == "single_instance_allowed"
 
 
 # --- oauth -----------------------------------------------------------------
 
 
 async def test_user_menu_offers_oauth(hass) -> None:
-    await async_setup_component(hass, DOMAIN, {})
+    # Fresh install: no async_setup_component priming.
     result = await _init_flow(hass)
     assert result["type"] is FlowResultType.MENU
     assert "oauth" in result["menu_options"]
@@ -494,7 +500,9 @@ async def _drive_oauth_to_callback(hass, hass_client_no_auth, *, query: str):
 async def test_oauth_happy_path_creates_entry(
     hass, hass_client_no_auth, aioclient_mock, current_request_with_host
 ) -> None:
-    await async_setup_component(hass, DOMAIN, {})
+    # No async_setup_component(DOMAIN) priming: HA does not run the integration's
+    # async_setup before the first config flow, so this exercises the real
+    # fresh-install path (the OAuth impl is built per-flow in async_step_oauth).
     hass.config.external_url = EXTERNAL_URL
     hass.config.internal_url = None
 
@@ -538,7 +546,9 @@ async def test_oauth_happy_path_creates_entry(
 async def test_oauth_rejected_aborts(
     hass, hass_client_no_auth, aioclient_mock, current_request_with_host
 ) -> None:
-    await async_setup_component(hass, DOMAIN, {})
+    # No async_setup_component(DOMAIN) priming: HA does not run the integration's
+    # async_setup before the first config flow, so this exercises the real
+    # fresh-install path (the OAuth impl is built per-flow in async_step_oauth).
     hass.config.external_url = EXTERNAL_URL
     hass.config.internal_url = None
 
