@@ -429,6 +429,26 @@ async def test_finish_webhook_rejected_falls_back_to_poll(
     _assert_poll_entry(result["data"])
 
 
+def test_strings_have_oauth_menu_and_aborts():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "custom_components" / "pingwa"
+    for name in ("strings.json", "translations/en.json"):
+        data = json.loads((root / name).read_text())
+        cfg = data["config"]
+        assert cfg["step"]["user"]["menu_options"]["oauth"]
+        for reason in (
+            "no_url_available",
+            "user_rejected_authorize",
+            "oauth_failed",
+            "oauth_timeout",
+            "oauth_unauthorized",
+            "oauth_error",
+        ):
+            assert reason in cfg["abort"], f"{name} missing abort/{reason}"
+
+
 async def test_single_instance_abort(hass, config_entry) -> None:
     """A second flow aborts when pingwa is already configured."""
     config_entry.add_to_hass(hass)
