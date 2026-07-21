@@ -7,6 +7,11 @@ DOMAIN = "pingwa"
 # Default pingwa API base URL. Overridable in tests, but not exposed in the UI.
 DEFAULT_API_BASE = "https://pingwa.dev"
 
+# OAuth2 account-linking (public PKCE client; mirrors the n8n node's flow).
+OAUTH_CLIENT_ID = "home_assistant"
+AUTHORIZE_URL = f"{DEFAULT_API_BASE}/oauth/authorize"
+TOKEN_URL = f"{DEFAULT_API_BASE}/oauth/token"
+
 # HA event fired when pingwa delivers an inbound (reply) message.
 EVENT_REPLY = "pingwa_reply"
 
