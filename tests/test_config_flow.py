@@ -560,6 +560,27 @@ async def test_oauth_rejected_aborts(
     assert result["reason"] == "user_rejected_authorize"
 
 
+async def test_oauth_redirect_uri_is_direct_not_relay(
+    hass, current_request_with_host
+) -> None:
+    """A public-HTTPS instance redirects to its own callback, not the
+    my.home-assistant.io relay."""
+    from custom_components.pingwa.config_flow import _PingwaPkceImplementation
+
+    impl = _PingwaPkceImplementation(
+        hass,
+        DOMAIN,
+        "home_assistant",
+        client_secret="",
+        authorize_url=f"{API_BASE}/oauth/authorize",
+        token_url=TOKEN_URL,
+    )
+    redirect = impl.redirect_uri
+    assert redirect.startswith("https://")
+    assert redirect.endswith("/auth/external/callback")
+    assert "my.home-assistant.io" not in redirect
+
+
 # --- reconfigure -----------------------------------------------------------
 
 

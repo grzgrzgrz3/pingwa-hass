@@ -27,6 +27,7 @@ from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.http import current_request
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.util import dt as dt_util
 
@@ -59,6 +60,31 @@ STEP_WEBHOOK_URL_SCHEMA = vol.Schema({vol.Required("base_url"): str})
 
 # Fixed unique id: the integration is single-instance.
 UNIQUE_ID = "pingwa_account"
+
+
+class _PingwaPkceImplementation(
+    config_entry_oauth2_flow.LocalOAuth2ImplementationWithPkce
+):
+    """PKCE implementation that redirects straight back to this Home Assistant
+    instance rather than routing the authorization code through the
+    ``my.home-assistant.io`` relay.
+
+    pingwa accepts any public-HTTPS redirect URI, so the relay is unnecessary
+    when Home Assistant is reachable at a public HTTPS URL — and keeping the
+    OAuth code on the user's own domain suits a self-hosted, privacy-first
+    setup (no third party ever sees it). When the frontend is only reachable at
+    a private/LAN address — which pingwa would reject — fall back to Home
+    Assistant's default, which uses the relay so onboarding still works.
+    """
+
+    @property
+    def redirect_uri(self) -> str:
+        """Prefer this instance's own callback URL when it is public HTTPS."""
+        if (req := current_request.get()) is not None:
+            base = req.headers.get(config_entry_oauth2_flow.HEADER_FRONTEND_BASE)
+            if base and _is_public_https(base):
+                return f"{base}{config_entry_oauth2_flow.AUTH_CALLBACK_PATH}"
+        return config_entry_oauth2_flow.async_get_redirect_uri(self.hass)
 
 
 class PingwaConfigFlow(
@@ -123,7 +149,7 @@ class PingwaConfigFlow(
         ``code_verifier`` for each authorization instead of reusing one for the
         lifetime of the process.
         """
-        self.flow_impl = config_entry_oauth2_flow.LocalOAuth2ImplementationWithPkce(
+        self.flow_impl = _PingwaPkceImplementation(
             self.hass,
             DOMAIN,
             OAUTH_CLIENT_ID,
