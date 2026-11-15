@@ -24,6 +24,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .action_targets import async_release_action_targets, async_sync_action_targets
 from .actions import (
+    ClockSkew,
     PingwaActionListener,
     RecentRuns,
     async_handle_action_delivery,
@@ -73,6 +74,8 @@ class PingwaRuntimeData:
     recent_runs: RecentRuns = field(default_factory=RecentRuns)
     # GET /v1/actions/events loop; running only while the listen option is on.
     action_listener: PingwaActionListener | None = None
+    # Says so when signed action deliveries are refused for HA's clock.
+    clock: ClockSkew | None = None
 
 
 type PingwaConfigEntry = ConfigEntry[PingwaRuntimeData]
@@ -90,6 +93,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
         api_base=entry.data[CONF_API_BASE],
         api_key=entry.data[CONF_API_KEY],
         coordinator=coordinator,
+        clock=ClockSkew(entry.entry_id),
     )
 
     transport = entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT)
@@ -178,7 +182,11 @@ def _setup_webhook(hass: HomeAssistant, entry: PingwaConfigEntry) -> None:
             action_id = match_action_secret(entry, raw_body, signature)
             if action_id is not None:
                 return async_handle_action_delivery(
-                    hass, entry.runtime_data.recent_runs, action_id, raw_body
+                    hass,
+                    entry.runtime_data.recent_runs,
+                    action_id,
+                    raw_body,
+                    entry.runtime_data.clock,
                 )
             _LOGGER.warning("pingwa webhook: bad or missing signature; rejecting")
             return Response(status=401)

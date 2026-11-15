@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_capture_events,
@@ -243,6 +244,64 @@ async def test_action_from_the_future_is_refused(
     assert resp.status == 409
     await hass.async_block_till_done()
     assert not events
+
+
+async def test_clock_skew_warns_once_an_hour_and_raises_a_repair_issue(
+    hass, action_entry, hass_client_no_auth, caplog, freezer
+) -> None:
+    """A signed, otherwise valid delivery refused only for its age: HA's clock
+    is off. A warning (at most once an hour) states the skew, and a repair issue
+    says so; the next delivery inside the window clears the issue."""
+    events = async_capture_events(hass, EVENT_ACTION)
+    await setup_entry(hass, action_entry)
+    client = await hass_client_no_auth()
+    registry = ir.async_get(hass)
+
+    def skew_warnings() -> int:
+        return sum(
+            1 for r in caplog.records
+            if r.levelname == "WARNING" and "clock" in r.getMessage()
+        )
+
+    def issues() -> list:
+        return [i for (d, _), i in registry.issues.items() if d == DOMAIN]
+
+    def ago(seconds: int) -> str:
+        return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+
+    assert (await _post(client, _event(run_id="r1", triggered_at=ago(400)))).status == 409
+    assert (await _post(client, _event(run_id="r2", triggered_at=ago(400)))).status == 409
+
+    assert skew_warnings() == 1
+    assert "400 s" in next(
+        r.getMessage() for r in caplog.records if "clock" in r.getMessage()
+    )
+    (issue,) = issues()
+    assert issue.translation_key == "clock_skew"
+    assert issue.translation_placeholders == {"skew": "400"}
+
+    freezer.tick(timedelta(seconds=3601))
+    assert (await _post(client, _event(run_id="r3", triggered_at=ago(400)))).status == 409
+    assert skew_warnings() == 2
+
+    assert (await _post(client, _event(run_id="r4", triggered_at=ago(0)))).status == 200
+    assert issues() == []
+    await hass.async_block_till_done()
+    assert [e.data["run_id"] for e in events] == ["r4"]
+
+
+async def test_a_bad_signature_never_raises_the_clock_issue(
+    hass, action_entry, hass_client_no_auth
+) -> None:
+    """Only a verified body says anything about the clock."""
+    await setup_entry(hass, action_entry)
+    client = await hass_client_no_auth()
+    old = (datetime.now(UTC) - timedelta(seconds=400)).isoformat()
+
+    resp = await _post(client, _event(triggered_at=old), secret="whsec_wrong")
+
+    assert resp.status == 401
+    assert not [i for (d, _), i in ir.async_get(hass).issues.items() if d == DOMAIN]
 
 
 async def test_signed_action_body_that_is_not_json_is_rejected(

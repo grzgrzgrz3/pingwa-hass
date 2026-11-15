@@ -251,6 +251,10 @@
     "action_target_stale": {
       "title": "pingwa actions still point at an old address",
       "description": "These pingwa actions were created by this integration but still deliver to an address that is not this Home Assistant's current webhook: {actions}. pingwa refused to point them at {target_url}: {error}\n\nUntil this is fixed, a tap on them does not reach Home Assistant. Fix it in one of these ways, then restart Home Assistant (the update is retried at every start):\n- make sure Home Assistant's external URL (Settings → System → Network) is a public https address pingwa can reach;\n- or switch the integration to polling (Settings → Devices & Services → pingwa → Reconfigure → Use polling);\n- or change the action's target_url in the pingwa panel (pingwa.dev/app), or delete the action and create it again with the pingwa.create_action service."
+    },
+    "clock_skew": {
+      "title": "Home Assistant clock is off by {skew} s; pingwa action taps are refused",
+      "description": "A pingwa action delivery was correctly signed but its time (set by pingwa's clock) is {skew} s away from Home Assistant's clock, more than the 300 s pingwa allows against replays. Every tap on a pingwa action is refused until the clocks agree.\n\nFix the time of the machine Home Assistant runs on: turn on network time sync (NTP) for the host or virtual machine, and check the time zone under Settings → System → General. This message goes away by itself at the next tap that arrives on time."
     }
   }
 }

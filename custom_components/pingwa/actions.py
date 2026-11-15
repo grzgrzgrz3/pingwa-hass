@@ -21,9 +21,10 @@ import asyncio
 import hmac
 import json
 import logging
+import time
 from collections import OrderedDict
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
 
@@ -31,6 +32,7 @@ import aiohttp
 from aiohttp.web import Response
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
@@ -40,6 +42,7 @@ from .const import (
     CONF_ACTIONS,
     CONF_API_BASE,
     CONF_API_KEY,
+    DOMAIN,
     EVENT_ACTION,
     INBOX_HTTP_MARGIN,
     INBOX_INITIAL_BACKOFF,
@@ -65,6 +68,10 @@ _TOP_FIELDS = (
 _ACTOR_FIELDS = ("name", "role")
 # control-08: a tap on an alert's button carries the alert's id and its ref.
 _CONTEXT_FIELDS = ("message_id", "ref")
+
+ISSUE_CLOCK_SKEW = "clock_skew"
+# The clock-skew warning is logged at most this often (seconds).
+_SKEW_WARN_EVERY = 3600
 
 
 class RecentRuns:
@@ -161,18 +168,75 @@ def match_action_secret(
     return match
 
 
-def is_fresh(triggered_at: Any, now: datetime | None = None) -> bool:
-    """Whether a triggered_at timestamp is inside the replay window (both ways)."""
+def skew_seconds(triggered_at: Any, now: datetime | None = None) -> float | None:
+    """HA's clock minus triggered_at in seconds (None when it is not a time)."""
     if not isinstance(triggered_at, str):
-        return False
+        return None
     try:
         at = datetime.fromisoformat(triggered_at)
     except ValueError:
-        return False
+        return None
     if at.tzinfo is None:
         at = at.replace(tzinfo=UTC)
     now = now or dt_util.utcnow()
-    return abs(now - at) <= timedelta(seconds=ACTION_MAX_AGE)
+    return (now - at).total_seconds()
+
+
+def is_fresh(triggered_at: Any, now: datetime | None = None) -> bool:
+    """Whether a triggered_at timestamp is inside the replay window (both ways)."""
+    skew = skew_seconds(triggered_at, now)
+    return skew is not None and abs(skew) <= ACTION_MAX_AGE
+
+
+class ClockSkew:
+    """Says so when signed deliveries are refused only for their age.
+
+    pingwa stamps triggered_at with its own clock: a body that verifies and is
+    still refused as outside the window almost always means HA's clock is off,
+    and every tap is then refused. A warning states the skew (at most once an
+    hour) and a repair issue stays up until a delivery is inside the window.
+    """
+
+    def __init__(self, entry_id: str) -> None:
+        """One per config entry."""
+        self._issue_id = f"{ISSUE_CLOCK_SKEW}_{entry_id}"
+        self._warned_at: float | None = None
+        self._issue_up = False
+
+    @callback
+    def refused(self, hass: HomeAssistant, skew: float) -> None:
+        """A verified delivery was refused only for being skew seconds off."""
+        off = round(abs(skew))
+        now = time.monotonic()
+        if self._warned_at is None or now - self._warned_at >= _SKEW_WARN_EVERY:
+            self._warned_at = now
+            _LOGGER.warning(
+                "pingwa action delivery refused: its triggered_at is %s s %s Home "
+                "Assistant's clock (the window is %s s). Home Assistant's clock is "
+                "probably off; every pingwa action tap is refused until it is "
+                "fixed (enable NTP time sync on the host)",
+                off,
+                "behind" if skew > 0 else "ahead of",
+                ACTION_MAX_AGE,
+            )
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            self._issue_id,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_CLOCK_SKEW,
+            translation_placeholders={"skew": str(off)},
+        )
+        self._issue_up = True
+
+    @callback
+    def accepted(self, hass: HomeAssistant) -> None:
+        """A delivery was inside the window: the clock is fine again."""
+        if self._issue_up:
+            ir.async_delete_issue(hass, DOMAIN, self._issue_id)
+            self._issue_up = False
 
 
 @callback
@@ -181,6 +245,7 @@ def async_handle_action_delivery(
     recent: RecentRuns,
     action_id: str,
     raw_body: bytes,
+    clock: ClockSkew | None = None,
 ) -> Response:
     """Answer a push delivery whose signature matched action_id's secret.
 
@@ -200,12 +265,17 @@ def async_handle_action_delivery(
         _LOGGER.warning("pingwa action delivery: signed by another action's secret")
         return Response(status=401)
     if "triggered_at" in payload and not is_fresh(payload["triggered_at"]):
-        _LOGGER.warning(
-            "pingwa action delivery: triggered_at outside the %ss window; "
-            "refused as a replay",
-            ACTION_MAX_AGE,
-        )
+        skew = skew_seconds(payload["triggered_at"])
+        if skew is not None and clock is not None:
+            # Signed and otherwise valid: refused only for its age.
+            clock.refused(hass, skew)
+        else:
+            _LOGGER.warning(
+                "pingwa action delivery: triggered_at is not a time; refused"
+            )
         return Response(status=409)
+    if clock is not None:
+        clock.accepted(hass)
     async_fire_action(hass, recent, payload)
     return Response(status=200)
 
