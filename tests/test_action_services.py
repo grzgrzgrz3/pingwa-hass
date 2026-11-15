@@ -131,7 +131,13 @@ async def test_create_action_points_at_this_webhook_and_stores_the_secret(
         "reply_ok": "Opening",
     }
     assert config_entry.options[CONF_ACTIONS] == {
-        "a1b2c3d4": {"label": "Garage door", "secret": "whsec_created_secret"}
+        "a1b2c3d4": {
+            "label": "Garage door",
+            "secret": "whsec_created_secret",
+            # Ruling 4 (fix round 1): created here, so kept pointed at this HA.
+            "created": True,
+            "target_url": f"{EXTERNAL_URL}/api/webhook/{WEBHOOK_ID}",
+        }
     }
     assert response == {
         "action_id": "a1b2c3d4",
@@ -209,6 +215,8 @@ async def test_create_action_on_a_poll_install_makes_a_pull_action(
     assert response["target_url"] is None
     assert entry.options[CONF_LISTEN_ACTIONS] is True
     assert entry.options[CONF_ACTIONS]["a1b2c3d4"]["secret"] == "whsec_created_secret"
+    assert entry.options[CONF_ACTIONS]["a1b2c3d4"]["created"] is True
+    assert entry.options[CONF_ACTIONS]["a1b2c3d4"]["target_url"] is None
 
 
 async def test_create_action_with_a_scoped_key_explains_the_fix(

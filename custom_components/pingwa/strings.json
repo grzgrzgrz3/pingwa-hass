@@ -246,5 +246,11 @@
     "abort": {
       "no_actions": "This Home Assistant knows no action secret yet. Create one with the pingwa.create_action service or add one first."
     }
+  },
+  "issues": {
+    "action_target_stale": {
+      "title": "pingwa actions still point at an old address",
+      "description": "These pingwa actions were created by this integration but still deliver to an address that is not this Home Assistant's current webhook: {actions}. pingwa refused to point them at {target_url}: {error}\n\nUntil this is fixed, a tap on them does not reach Home Assistant. Fix it in one of these ways, then restart Home Assistant (the update is retried at every start):\n- make sure Home Assistant's external URL (Settings → System → Network) is a public https address pingwa can reach;\n- or switch the integration to polling (Settings → Devices & Services → pingwa → Reconfigure → Use polling);\n- or change the action's target_url in the pingwa panel (pingwa.dev/app), or delete the action and create it again with the pingwa.create_action service."
+    }
   }
 }

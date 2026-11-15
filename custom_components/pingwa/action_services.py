@@ -112,7 +112,7 @@ async def _json(resp: aiohttp.ClientResponse) -> Any:
         return None
 
 
-def _refusal(status: int, body: Any) -> HomeAssistantError:
+def refusal(status: int, body: Any) -> HomeAssistantError:
     """A readable HomeAssistantError for a pingwa error answer."""
     fields = error_fields(body)
     code = fields.get("error")
@@ -137,7 +137,7 @@ def _guests_off(status: int, body: Any) -> bool:
     return fields.get("error") == "not_found" or fields == {"message": "Not Found"}
 
 
-async def _request(
+async def api_request(
     hass: HomeAssistant,
     entry: ConfigEntry,
     method: str,
@@ -162,7 +162,7 @@ async def _request(
         raise _error("cannot_connect", error=err) from err
 
 
-def _action_target_url(hass: HomeAssistant, entry: ConfigEntry) -> str:
+def action_target_url(hass: HomeAssistant, entry: ConfigEntry) -> str:
     """This HA's public URL for the integration webhook, or a clear error."""
     try:
         return webhook.async_generate_url(
@@ -184,14 +184,14 @@ async def _async_create_action(
     pull = entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_POLL
     payload: dict[str, Any] = {"label": call.data["label"]}
     if not pull:
-        payload["target_url"] = _action_target_url(hass, entry)
+        payload["target_url"] = action_target_url(hass, entry)
     for field in ("confirm", "reply_ok"):
         if field in call.data:
             payload[field] = call.data[field]
 
-    status, body = await _request(hass, entry, "POST", "/v1/actions", payload)
+    status, body = await api_request(hass, entry, "POST", "/v1/actions", payload)
     if status != 201:
-        raise _refusal(status, body)
+        raise refusal(status, body)
     action_id = body.get("id") if isinstance(body, dict) else None
     secret = body.get("secret") if isinstance(body, dict) else None
     if not action_id or not secret:
@@ -199,11 +199,19 @@ async def _async_create_action(
         raise _error("api_error", status=status, message="no id or secret")
 
     label = body.get("label") or call.data["label"]
+    target_url = body.get("target_url", payload.get("target_url"))
     options = {
         **entry.options,
         CONF_ACTIONS: {
             **known_actions(entry),
-            action_id: {"label": label, "secret": secret},
+            # created + target_url: this integration keeps the action pointed at
+            # a live delivery path (action_targets.py).
+            action_id: {
+                "label": label,
+                "secret": secret,
+                "created": True,
+                "target_url": target_url,
+            },
         },
     }
     if pull:
@@ -237,11 +245,11 @@ async def _async_create_guest(
     if "hours" in call.data:
         payload["hours"] = call.data["hours"]
 
-    status, body = await _request(hass, entry, "POST", "/v1/guests", payload)
+    status, body = await api_request(hass, entry, "POST", "/v1/guests", payload)
     if _guests_off(status, body):
         raise _error("guests_unavailable")
     if status != 201:
-        raise _refusal(status, body)
+        raise refusal(status, body)
     guest = body.get("guest") if isinstance(body, dict) else None
     guest = guest if isinstance(guest, dict) else {}
     # Never the invite code or the QR on its own: the link carries the invite.
@@ -260,13 +268,13 @@ async def _async_remove_guest(
             translation_key="invalid_id",
             translation_placeholders={"field": "guest_id"},
         )
-    status, body = await _request(
+    status, body = await api_request(
         hass, entry, "DELETE", f"/v1/guests/{path_id(guest_id)}"
     )
     if status == 404:
         raise _error("guest_not_found", guest_id=guest_id)
     if status != 200:
-        raise _refusal(status, body)
+        raise refusal(status, body)
     removed = body.get("removed") if isinstance(body, dict) else None
     return {"removed": removed or guest_id}
 

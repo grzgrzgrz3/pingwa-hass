@@ -60,3 +60,14 @@ def test_every_options_step_field_error_and_abort_has_a_string() -> None:
     assert errors <= set(options["error"])
     aborts = set(re.findall(r'async_abort\(reason="([a-z_]+)"\)', options_src))
     assert aborts <= set(options["abort"])
+
+
+def test_every_repair_issue_has_a_title_and_description() -> None:
+    issues = _strings().get("issues") or {}
+    used = set()
+    for source in COMPONENT.glob("*.py"):
+        used |= set(re.findall(r'^ISSUE_[A-Z_]+ = "([a-z_]+)"', source.read_text(), re.MULTILINE))
+    assert used, "no repair issues found"
+    assert used <= set(issues), used - set(issues)
+    for key in used:
+        assert issues[key]["title"] and issues[key]["description"]

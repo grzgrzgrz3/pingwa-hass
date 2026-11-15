@@ -22,6 +22,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .action_targets import async_release_action_targets, async_sync_action_targets
 from .actions import (
     PingwaActionListener,
     RecentRuns,
@@ -106,6 +107,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
     )
     _sync_action_listener(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
+    # Push actions created here follow this HA's current delivery path (an
+    # external URL change, a switch to polling); never blocks setup.
+    entry.async_create_task(
+        hass, async_sync_action_targets(hass, entry), "pingwa action targets"
+    )
 
     async_register_services(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -249,3 +255,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> b
         _LOGGER.debug("pingwa webhook delete failed (ignored): %s", err)
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> None:
+    """Entry deleted: its push actions would answer "done" into a dead webhook.
+
+    HA answers 200 for an unregistered webhook, so each push action this
+    integration created is made pull-only on pingwa (undoable, best effort).
+    """
+    await async_release_action_targets(hass, entry)
