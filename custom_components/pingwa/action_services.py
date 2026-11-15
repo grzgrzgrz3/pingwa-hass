@@ -32,6 +32,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
 from .actions import known_actions
@@ -262,7 +263,7 @@ async def _async_remove_guest(
 
 @callback
 def async_register_action_services(hass: HomeAssistant) -> None:
-    """Register the action and guest services (idempotent)."""
+    """Register the action and guest services, admin only (idempotent)."""
     for name, handler, schema in (
         (SERVICE_CREATE_ACTION, _async_create_action, CREATE_ACTION_SCHEMA),
         (SERVICE_CREATE_GUEST, _async_create_guest, CREATE_GUEST_SCHEMA),
@@ -276,7 +277,9 @@ def async_register_action_services(hass: HomeAssistant) -> None:
         ) -> ServiceResponse:
             return await handler(hass, call)
 
-        hass.services.async_register(
+        # Admin only: they mint action secrets and invite people to run actions.
+        async_register_admin_service(
+            hass,
             DOMAIN,
             name,
             _handle,

@@ -8,7 +8,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import voluptuous as vol
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.pingwa.const import (
@@ -516,3 +517,37 @@ async def test_services_are_removed_on_unload(
 
     for service in (SERVICE_CREATE_ACTION, SERVICE_CREATE_GUEST, SERVICE_REMOVE_GUEST):
         assert not hass.services.has_service(DOMAIN, service)
+
+
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        (SERVICE_CREATE_ACTION, {"label": "Garage door"}),
+        (SERVICE_CREATE_GUEST, {"name": "Anna", "actions": ["a1b2c3d4"]}),
+        (SERVICE_REMOVE_GUEST, {"guest_id": "g_42"}),
+    ],
+)
+async def test_action_and_guest_services_are_admin_only(
+    hass, config_entry, aioclient_mock, hass_read_only_user, hass_admin_user,
+    service, data,
+) -> None:
+    """They mint secrets and invite people: a non-admin user is refused, unsent."""
+    hass.config.external_url = EXTERNAL_URL
+    aioclient_mock.post(ACTIONS_URL, status=201, json=CREATED_ACTION)
+    aioclient_mock.post(GUESTS_URL, status=201, json=CREATED_GUEST)
+    aioclient_mock.delete(f"{GUESTS_URL}/g_42", json={"removed": "g_42"})
+    await setup_entry(hass, config_entry)
+    before = len(aioclient_mock.mock_calls)
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN, service, data, blocking=True, return_response=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    assert len(aioclient_mock.mock_calls) == before
+
+    await hass.services.async_call(
+        DOMAIN, service, data, blocking=True, return_response=True,
+        context=Context(user_id=hass_admin_user.id),
+    )
+    assert len(aioclient_mock.mock_calls) == before + 1
