@@ -192,3 +192,16 @@ async def test_a_key_without_the_listen_scope_does_not_crash_the_loop(
     await _wait_for(lambda: "actions:listen" in caplog.text)
 
     assert entry.runtime_data.action_listener.running
+
+
+async def test_an_empty_answer_that_did_not_wait_does_not_spin(
+    hass, aioclient_mock
+) -> None:
+    """A server answering {"events": []} at once is polled at most once a second."""
+    aioclient_mock.get(INBOX_URL, side_effect=_park)
+    aioclient_mock.get(EVENTS_URL, json={"events": []})
+
+    await setup_entry(hass, _poll_entry())
+    await asyncio.sleep(0.3)
+
+    assert len(_calls(aioclient_mock, "GET", EVENTS_URL)) == 1

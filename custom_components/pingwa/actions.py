@@ -51,6 +51,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# An empty events answer faster than this is followed by this pause (seconds).
+_MIN_EMPTY_POLL_S = 1.0
+
 # Top-level fields copied from the server event, as (event field, server field).
 _TOP_FIELDS = (
     ("action_id", "action_id"),
@@ -253,7 +256,9 @@ class PingwaActionListener:
 
     async def _run(self) -> None:
         backoff = INBOX_INITIAL_BACKOFF
+        loop = self.hass.loop
         while True:
+            started = loop.time()
             try:
                 events = await self._poll_once()
             except asyncio.CancelledError:
@@ -282,6 +287,9 @@ class PingwaActionListener:
             for event in events:
                 if isinstance(event, dict):
                     await self._handle(event)
+            if not events and loop.time() - started < _MIN_EMPTY_POLL_S:
+                # An empty answer that did not wait: never spin on the API.
+                await asyncio.sleep(_MIN_EMPTY_POLL_S)
 
     async def _poll_once(self) -> list[Any]:
         session = async_get_clientsession(self.hass)
