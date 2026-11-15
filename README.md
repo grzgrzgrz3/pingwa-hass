@@ -176,6 +176,23 @@ What the integration does with it depends on the transport:
 The action's signing secret, which pingwa shows only once, is stored in the
 config entry and never returned by the service.
 
+**Where its taps go later.** Home Assistant answers `200` even for a webhook
+nobody handles, so a push action left pointing at a dead webhook would tell the
+tapper "Done" with nothing happening. The integration therefore keeps the
+actions it created (not ones you pasted) pointed at a live path, with
+`PATCH /v1/actions/{id}` (the secret stays; you can undo it in the pingwa panel):
+
+- **Integration removed:** each push action is made pull-only (no
+  `target_url`): a tap is then told nobody was listening. If pingwa cannot be
+  reached, the log names the actions to fix by hand.
+- **Switched to polling** (Reconfigure): the same, and **Receive actions by
+  polling** is switched on, so the actions keep working.
+- **External URL changed:** at start-up, an action whose `target_url` is not
+  the current webhook URL is pointed at it. If pingwa refuses the new URL, a
+  repair issue names the actions and how to fix them.
+
+A restart or reload changes nothing on pingwa.
+
 **An action you made elsewhere** (curl, the pingwa panel): point its
 `target_url` at this integration's webhook (shown in the options form), then
 open **Settings → Devices & Services → pingwa → Configure → Add the secret of an
@@ -206,6 +223,24 @@ How a tap is checked before the event fires:
   event fires inside the webhook handler, before it answers.
 - **Polling:** taps come over the authenticated API with the integration's own
   key.
+
+If Home Assistant's clock is more than 5 minutes off, every signed tap is
+refused as a replay. The log then states the skew in seconds (at most once an
+hour) and a repair issue says "Home Assistant clock is off by N s; pingwa action
+taps are refused". Turn on network time sync (NTP) on the host. The issue clears
+at the next tap that arrives on time.
+
+#### Security notes
+
+- `pingwa.create_action`, `pingwa.create_guest` and `pingwa.remove_guest` are
+  admin-only services: they mint action secrets and invite people.
+- Every id that goes into an API path (guest, run, webhook, action) must look
+  like a pingwa id (`[A-Za-z0-9_-]{1,64}`). Anything else, such as
+  `../actions/x`, is refused before a request is sent.
+- Replay after a restart is a known, accepted gap. The once-per-`run_id`
+  memory is kept in memory only, so a signed delivery replayed within its
+  5-minute window right after a restart would fire once more. Capturing a
+  delivery to replay needs a break of the TLS connection to Home Assistant.
 
 ```yaml
 automation:
@@ -266,8 +301,8 @@ Send the guest the `link`: it opens WhatsApp with their `join guest-…` message
 ready to send. Without `days` or `expires_at`, pingwa's default length applies.
 Remove a guest with `pingwa.remove_guest` and `guest_id: "{{ guest.guest_id }}"`.
 
-Both services use the integration's API key, which needs the `manage` scope and
-must belong to the account's main number. Keys from "Sign in to pingwa" have
+Both services are admin-only. They use the integration's API key, which needs
+the `manage` scope and must belong to the account's main number. Keys from "Sign in to pingwa" have
 full access. If a key lacks the scope, the service says how to replace it
 (**Reconfigure → Change the pingwa API key**).
 
