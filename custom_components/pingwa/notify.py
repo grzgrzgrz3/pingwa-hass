@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 
 import aiohttp
-
 from homeassistant.components.notify import NotifyEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError

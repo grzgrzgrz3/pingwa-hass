@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 
 import pytest
-
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.pingwa.const import DOMAIN, SERVICE_ASK

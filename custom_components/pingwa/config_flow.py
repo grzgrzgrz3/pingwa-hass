@@ -22,7 +22,6 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import voluptuous as vol
-
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.helpers import config_entry_oauth2_flow
@@ -243,7 +242,7 @@ class PingwaConfigFlow(
         except _VerifyFailed as err:
             self._verify_error = err.reason
             return self.async_show_progress_done(next_step_id="verify_failed")
-        except Exception:  # noqa: BLE001 - surface as a generic failure
+        except Exception:
             _LOGGER.exception("pingwa verify failed")
             self._verify_error = "cannot_connect"
             return self.async_show_progress_done(next_step_id="verify_failed")

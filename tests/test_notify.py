@@ -6,7 +6,6 @@ import json
 
 import aiohttp
 import pytest
-
 from homeassistant.exceptions import HomeAssistantError
 
 from .conftest import API_BASE, API_KEY, setup_entry

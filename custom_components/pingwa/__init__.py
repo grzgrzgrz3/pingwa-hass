@@ -15,7 +15,6 @@ from hashlib import sha256
 
 import aiohttp
 from aiohttp.web import Request, Response
-
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform

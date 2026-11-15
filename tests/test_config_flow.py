@@ -6,7 +6,6 @@ import json
 from unittest.mock import patch
 
 import aiohttp
-
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_entry_oauth2_flow
@@ -279,7 +278,7 @@ async def test_apikey_happy_path(hass, aioclient_mock) -> None:
     assert data[CONF_TRANSPORT] == TRANSPORT_WEBHOOK
     assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_42"
 
-    method, url, body, headers = aioclient_mock.mock_calls[-1]
+    _method, _url, body, headers = aioclient_mock.mock_calls[-1]
     if isinstance(body, (bytes, str)):
         body = json.loads(body)
     assert body["url"] == f"{EXTERNAL_URL}/api/webhook/{data[CONF_WEBHOOK_ID]}"
@@ -538,7 +537,7 @@ async def test_oauth_happy_path_creates_entry(
     assert data[CONF_TRANSPORT] == TRANSPORT_WEBHOOK
     assert data[CONF_PINGWA_WEBHOOK_ID] == "wh_oauth"
 
-    method, url, body, headers = _find_call_full(aioclient_mock, "POST", TOKEN_URL)
+    _method, _url, body, _headers = _find_call_full(aioclient_mock, "POST", TOKEN_URL)
     assert "code_verifier" in body
     assert "client_secret" not in body
 
