@@ -1,0 +1,48 @@
+blueprint:
+  name: Run a script when a pingwa action is tapped
+  description: >-
+    Runs a script each time someone taps a pingwa action in WhatsApp (you,
+    a team member or a guest). Needs the pingwa (WhatsApp) integration, which
+    fires the `pingwa_action` event for each tap. The script gets the
+    variables `action` (the action's label), `action_id`, `actor_name`,
+    `actor_role` (owner, member or guest) and `run_id`.
+  domain: automation
+  source_url: https://github.com/grzgrzgrz3/pingwa-hass/blob/main/blueprints/automation/pingwa/run_script_on_action.yaml
+  homeassistant:
+    min_version: 2024.12.0
+  input:
+    action_id:
+      name: Action id
+      description: >-
+        The id of the pingwa action, as `pingwa.create_action` returned it
+        (or GET /v1/actions lists it).
+      selector:
+        text:
+    target_script:
+      name: Script
+      description: The script to run when the action is tapped.
+      selector:
+        entity:
+          filter:
+            - domain: script
+
+mode: queued
+max_exceeded: silent
+
+triggers:
+  - trigger: event
+    event_type: pingwa_action
+    event_data:
+      action_id: !input action_id
+
+actions:
+  - action: script.turn_on
+    target:
+      entity_id: !input target_script
+    data:
+      variables:
+        action: "{{ trigger.event.data.action }}"
+        action_id: "{{ trigger.event.data.action_id }}"
+        actor_name: "{{ trigger.event.data.actor.name }}"
+        actor_role: "{{ trigger.event.data.actor.role }}"
+        run_id: "{{ trigger.event.data.run_id }}"
