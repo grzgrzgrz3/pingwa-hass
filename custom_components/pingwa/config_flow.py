@@ -23,18 +23,29 @@ from urllib.parse import urlsplit
 import aiohttp
 import voluptuous as vol
 from homeassistant.components import webhook
-from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlowResult, OptionsFlow
+from homeassistant.core import callback
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.http import current_request
 from homeassistant.helpers.network import NoURLAvailableError
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 from homeassistant.util import dt as dt_util
 
 from .const import (
     AUTHORIZE_URL,
+    CONF_ACTIONS,
     CONF_API_BASE,
     CONF_API_KEY,
     CONF_CURSOR,
+    CONF_LISTEN_ACTIONS,
     CONF_PINGWA_WEBHOOK_ID,
     CONF_TRANSPORT,
     CONF_WEBHOOK_ID,
@@ -98,6 +109,12 @@ class PingwaConfigFlow(
     def logger(self) -> logging.Logger:
         """Return the logger for the OAuth base handler."""
         return _LOGGER
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Options: action secrets and the pull-actions listener."""
+        return PingwaOptionsFlow()
 
     def __init__(self) -> None:
         """Initialise per-flow state."""
@@ -586,6 +603,126 @@ class PingwaConfigFlow(
                 CONF_WEBHOOK_ID: self._webhook_id or webhook.async_generate_id(),
                 CONF_CURSOR: dt_util.utcnow().isoformat(),
             },
+        )
+
+
+ACTION_SECRET_PREFIX = "whsec_"
+
+
+class PingwaOptionsFlow(OptionsFlow):
+    """Options for pingwa actions.
+
+    * add_action: paste the id and secret of an action made outside HA (curl,
+      the panel), so its signed deliveries to this webhook are verified;
+    * remove_action: forget an action's secret (its deliveries are then refused);
+    * listen: long-poll GET /v1/actions/events for actions without target_url.
+    """
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick what to change."""
+        return self.async_show_menu(
+            step_id="init", menu_options=["add_action", "remove_action", "listen"]
+        )
+
+    def _actions(self) -> dict[str, dict[str, Any]]:
+        actions = self.config_entry.options.get(CONF_ACTIONS) or {}
+        return dict(actions) if isinstance(actions, dict) else {}
+
+    def _save(self, **changes: Any) -> ConfigFlowResult:
+        return self.async_create_entry(data={**self.config_entry.options, **changes})
+
+    def _webhook_url(self) -> str:
+        entry = self.config_entry
+        if entry.data.get(CONF_TRANSPORT, TRANSPORT_WEBHOOK) == TRANSPORT_POLL:
+            return "none (polling)"
+        if url := entry.data.get(CONF_WEBHOOK_URL):
+            return url
+        try:
+            return webhook.async_generate_url(
+                self.hass, entry.data[CONF_WEBHOOK_ID], allow_internal=False
+            )
+        except NoURLAvailableError:
+            return "none (no external URL)"
+
+    async def async_step_add_action(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Store the secret of an action created elsewhere."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            action_id = user_input["action_id"].strip()
+            secret = user_input["secret"].strip()
+            label = (user_input.get("label") or "").strip() or action_id
+            if not action_id:
+                errors["action_id"] = "invalid_action_id"
+            elif not secret.startswith(ACTION_SECRET_PREFIX) or len(secret) <= len(
+                ACTION_SECRET_PREFIX
+            ):
+                errors["secret"] = "invalid_secret"
+            else:
+                actions = self._actions()
+                actions[action_id] = {"label": label, "secret": secret}
+                return self._save(**{CONF_ACTIONS: actions})
+
+        return self.async_show_form(
+            step_id="add_action",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("action_id"): str,
+                    vol.Required("secret"): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    ),
+                    vol.Optional("label"): str,
+                }
+            ),
+            errors=errors,
+            description_placeholders={"webhook_url": self._webhook_url()},
+        )
+
+    async def async_step_remove_action(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Forget an action's secret."""
+        actions = self._actions()
+        if not actions:
+            return self.async_abort(reason="no_actions")
+        if user_input is not None:
+            actions.pop(user_input["action_id"], None)
+            return self._save(**{CONF_ACTIONS: actions})
+
+        options = [
+            SelectOptionDict(
+                value=action_id, label=f"{info.get('label') or action_id} ({action_id})"
+            )
+            for action_id, info in actions.items()
+        ]
+        return self.async_show_form(
+            step_id="remove_action",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("action_id"): SelectSelector(
+                        SelectSelectorConfig(options=options)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_listen(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Turn the pull-actions listener on or off."""
+        if user_input is not None:
+            return self._save(
+                **{CONF_LISTEN_ACTIONS: bool(user_input[CONF_LISTEN_ACTIONS])}
+            )
+        current = bool(self.config_entry.options.get(CONF_LISTEN_ACTIONS, False))
+        return self.async_show_form(
+            step_id="listen",
+            data_schema=vol.Schema(
+                {vol.Required(CONF_LISTEN_ACTIONS, default=current): bool}
+            ),
         )
 
 

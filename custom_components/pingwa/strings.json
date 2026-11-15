@@ -203,5 +203,48 @@
     "cannot_connect": {
       "message": "Could not reach pingwa: {error}"
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "pingwa actions",
+        "description": "Actions are buttons you tap in WhatsApp after writing menu; each tap fires the pingwa_action event here. What would you like to change?",
+        "menu_options": {
+          "add_action": "Add the secret of an action made elsewhere",
+          "remove_action": "Forget an action",
+          "listen": "Receive actions by polling (no public URL)"
+        }
+      },
+      "add_action": {
+        "title": "Add an action made elsewhere",
+        "description": "For an action you created outside Home Assistant (with curl or in the pingwa panel). Its target_url must be this integration's webhook: {webhook_url}. Paste the action's id and the secret (whsec_…) pingwa returned when the action was created; pingwa shows it only once. Deliveries are accepted only when this secret signs them. Actions created with the pingwa.create_action service are stored automatically.",
+        "data": {
+          "action_id": "Action id",
+          "secret": "Action secret (whsec_…)",
+          "label": "Label (optional)"
+        }
+      },
+      "remove_action": {
+        "title": "Forget an action",
+        "description": "Its deliveries to this webhook are refused from now on. The action itself stays on pingwa: delete it there (DELETE /v1/actions/<id>) if you no longer need it.",
+        "data": {
+          "action_id": "Action"
+        }
+      },
+      "listen": {
+        "title": "Receive actions by polling",
+        "description": "On: Home Assistant long-polls pingwa for taps of actions that have no target_url, so no public URL is needed, fires pingwa_action and answers each tap. pingwa hands each tap to one listener only, so do not run `pingwa listen` for the same number at the same time. The API key needs the 'actions:listen' or 'manage' scope (or full access).",
+        "data": {
+          "listen_actions": "Receive actions by polling"
+        }
+      }
+    },
+    "error": {
+      "invalid_action_id": "Enter the action's id.",
+      "invalid_secret": "That is not an action secret: it starts with whsec_ (an API key starting with pw_ does not work here)."
+    },
+    "abort": {
+      "no_actions": "This Home Assistant knows no action secret yet. Create one with the pingwa.create_action service or add one first."
+    }
   }
 }

@@ -43,3 +43,20 @@ def test_every_raised_translation_key_exists() -> None:
     assert used <= set(exceptions), used - set(exceptions)
     for key in used:
         assert exceptions[key]["message"]
+
+
+def test_every_options_step_field_error_and_abort_has_a_string() -> None:
+    from custom_components.pingwa import config_flow
+
+    source = Path(config_flow.__file__).read_text()
+    options_src = source[source.index("class PingwaOptionsFlow"):]
+    options = _strings()["options"]
+    steps = set(re.findall(r'step_id="([a-z_]+)"', options_src))
+    assert steps == set(options["step"])
+    for field in ("action_id", "secret", "label"):
+        assert field in options["step"]["add_action"]["data"]
+    assert "listen_actions" in options["step"]["listen"]["data"]
+    errors = set(re.findall(r'errors\["[a-z_]+"\] = "([a-z_]+)"', options_src))
+    assert errors <= set(options["error"])
+    aborts = set(re.findall(r'async_abort\(reason="([a-z_]+)"\)', options_src))
+    assert aborts <= set(options["abort"])
