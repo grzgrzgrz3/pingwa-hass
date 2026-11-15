@@ -1,16 +1,17 @@
 """The pingwa (WhatsApp) integration.
 
 Registers an HA webhook that pingwa delivers replies to, verifies the HMAC
-signature, and fires a `pingwa_reply` HA event. Provides a `notify.pingwa`
-entity for outbound messages and a `pingwa.ask` service for question /
-approval round-trips.
+signature, and fires a `pingwa_reply` HA event. The same webhook receives action
+deliveries (signed with each action's own secret) and fires `pingwa_action`.
+Provides a `notify.pingwa` entity for outbound messages, a `pingwa.ask` service
+for question / approval round-trips, and services for actions and guests.
 """
 
 from __future__ import annotations
 
 import hmac
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 
 import aiohttp
@@ -18,12 +19,19 @@ from aiohttp.web import Request, Response
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .actions import (
+    PingwaActionListener,
+    RecentRuns,
+    async_handle_action_delivery,
+    match_action_secret,
+)
 from .const import (
     CONF_API_BASE,
     CONF_API_KEY,
+    CONF_LISTEN_ACTIONS,
     CONF_PINGWA_WEBHOOK_ID,
     CONF_TRANSPORT,
     CONF_WEBHOOK_ID,
@@ -33,14 +41,13 @@ from .const import (
     EVENT_FIELDS,
     EVENT_REPLY,
     MAX_BODY_BYTES,
-    SERVICE_ASK,
     SIGNATURE_HEADER,
     SIGNATURE_PREFIX,
     TRANSPORT_POLL,
 )
 from .coordinator import PingwaCoordinator
 from .inbox import PingwaInboxPoller
-from .services import async_register_services
+from .services import async_register_services, async_remove_services
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +67,10 @@ class PingwaRuntimeData:
     coordinator: PingwaCoordinator
     # Only set in poll transport; None for the webhook transport.
     poller: PingwaInboxPoller | None = None
+    # Run ids already fired as pingwa_action (both delivery paths share it).
+    recent_runs: RecentRuns = field(default_factory=RecentRuns)
+    # GET /v1/actions/events loop; running only while the listen option is on.
+    action_listener: PingwaActionListener | None = None
 
 
 type PingwaConfigEntry = ConfigEntry[PingwaRuntimeData]
@@ -89,10 +100,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
     else:
         _setup_webhook(hass, entry)
 
+    entry.runtime_data.action_listener = PingwaActionListener(
+        hass, entry, entry.runtime_data.recent_runs
+    )
+    _sync_action_listener(hass, entry)
+    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
+
     async_register_services(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
+
+
+@callback
+def _sync_action_listener(hass: HomeAssistant, entry: PingwaConfigEntry) -> None:
+    """Run the pull-actions listener exactly while the listen option is on."""
+    listener = entry.runtime_data.action_listener
+    if listener is None:
+        return
+    if entry.options.get(CONF_LISTEN_ACTIONS, False):
+        listener.start()
+    elif listener.running:
+        entry.async_create_background_task(
+            hass,
+            listener.async_stop(),
+            name="pingwa action listener stop",
+        )
+
+
+async def _async_entry_updated(hass: HomeAssistant, entry: PingwaConfigEntry) -> None:
+    """Options (or data) changed: no reload, only the listener follows the option.
+
+    Action secrets are read from the entry at each delivery, so a stored one is
+    used at once; the inbox cursor updates on data land here too (idempotent).
+    """
+    _sync_action_listener(hass, entry)
 
 
 def _setup_webhook(hass: HomeAssistant, entry: PingwaConfigEntry) -> None:
@@ -124,6 +166,13 @@ def _setup_webhook(hass: HomeAssistant, entry: PingwaConfigEntry) -> None:
         ).hexdigest()
 
         if not signature or not hmac.compare_digest(signature, expected):
+            # Not the reply subscription: an action delivery is signed with that
+            # action's own secret. Unverified by every known secret: 401.
+            action_id = match_action_secret(entry, raw_body, signature)
+            if action_id is not None:
+                return async_handle_action_delivery(
+                    hass, entry.runtime_data.recent_runs, action_id, raw_body
+                )
             _LOGGER.warning("pingwa webhook: bad or missing signature; rejecting")
             return Response(status=401)
 
@@ -160,7 +209,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> b
     """Unload a config entry: tear down the active transport."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    hass.services.async_remove(DOMAIN, SERVICE_ASK)
+    async_remove_services(hass)
+
+    listener = getattr(entry.runtime_data, "action_listener", None)
+    if listener is not None:
+        await listener.async_stop()
 
     poller = getattr(entry.runtime_data, "poller", None)
     if poller is not None:

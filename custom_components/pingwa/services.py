@@ -25,6 +25,16 @@ from .const import (
     DEFAULT_ASK_TIMEOUT,
     DOMAIN,
     SERVICE_ASK,
+    SERVICE_CREATE_ACTION,
+    SERVICE_CREATE_GUEST,
+    SERVICE_REMOVE_GUEST,
+)
+
+_SERVICES = (
+    SERVICE_ASK,
+    SERVICE_CREATE_ACTION,
+    SERVICE_CREATE_GUEST,
+    SERVICE_REMOVE_GUEST,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,6 +116,13 @@ def async_register_services(hass: HomeAssistant) -> None:
         schema=ASK_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
+
+
+@callback
+def async_remove_services(hass: HomeAssistant) -> None:
+    """Remove every pingwa service (the entry is unloading)."""
+    for service in _SERVICES:
+        hass.services.async_remove(DOMAIN, service)
 
 
 async def _error_message(resp: aiohttp.ClientResponse) -> str | None:

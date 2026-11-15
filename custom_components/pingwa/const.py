@@ -27,6 +27,26 @@ EVENT_FIELDS = (
     "created_at",
 )
 
+# HA event fired when a pingwa action is tapped (server event action_triggered),
+# from the webhook (an action whose target_url is this HA) or, with the
+# listener on, from the pull path (an action without target_url).
+EVENT_ACTION = "pingwa_action"
+# The server's event name on an action delivery.
+ACTION_TRIGGERED = "action_triggered"
+# A signed action body older (or newer) than this is a replay: the window the
+# server's own receiver example (/control) uses. Seconds.
+ACTION_MAX_AGE = 300
+# How many recent run ids are remembered to fire once per run.
+RECENT_RUNS_MAX = 512
+
+# Config entry options keys.
+# Actions whose deliveries this HA verifies: {action_id: {"label", "secret"}}.
+# The secret is the action's own signing secret (whsec_...), returned by pingwa
+# only when the action is created; never the reply-webhook secret.
+CONF_ACTIONS = "actions"
+# Whether HA long-polls GET /v1/actions/events (pull actions, no public URL).
+CONF_LISTEN_ACTIONS = "listen_actions"
+
 # Config entry data keys.
 CONF_API_KEY = "api_key"
 CONF_API_BASE = "api_base"
@@ -81,6 +101,10 @@ SERVICE_ASK = "ask"
 ATTR_TEXT = "text"
 ATTR_BUTTONS = "buttons"
 ATTR_TIMEOUT = "timeout"
+
+SERVICE_CREATE_ACTION = "create_action"
+SERVICE_CREATE_GUEST = "create_guest"
+SERVICE_REMOVE_GUEST = "remove_guest"
 
 # Default /v1/ask wait when the caller does not pass a timeout (seconds).
 DEFAULT_ASK_TIMEOUT = 300
