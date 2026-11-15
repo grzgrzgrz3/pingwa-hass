@@ -119,6 +119,89 @@
           "description": "How long pingwa waits for an answer, in seconds."
         }
       }
+    },
+    "create_action": {
+      "name": "Create action",
+      "description": "Creates a pingwa action (a button you tap in WhatsApp after writing menu) that runs in this Home Assistant: each tap fires the pingwa_action event. With a public URL pingwa posts to this integration's webhook; on a polling install the integration fetches the taps itself. Returns the action id.",
+      "fields": {
+        "label": {
+          "name": "Label",
+          "description": "The button's text in WhatsApp (1 to 20 characters, unique among your actions)."
+        },
+        "confirm": {
+          "name": "Confirm",
+          "description": "Ask \"Run <label>? Yes / Cancel\" before running it."
+        },
+        "reply_ok": {
+          "name": "Reply",
+          "description": "What the person who tapped hears when it ran (default: Done)."
+        }
+      }
+    },
+    "create_guest": {
+      "name": "Create guest",
+      "description": "Invites a guest who may tap the given actions from their own WhatsApp, for example a short-let guest for the garage door. Returns the invite link to send them.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The guest's name, as you will see it in pingwa_action events."
+        },
+        "actions": {
+          "name": "Actions",
+          "description": "Ids of the actions the guest may tap (1 to 10)."
+        },
+        "days": {
+          "name": "Days",
+          "description": "Access ends this many days from now. Leave empty (and no end time) for pingwa's default."
+        },
+        "expires_at": {
+          "name": "Ends at",
+          "description": "When the access ends (instead of days)."
+        },
+        "hours": {
+          "name": "Hours",
+          "description": "Optional days and times the guest may tap, as pingwa takes them: days (1 = Monday), from, to, timezone."
+        }
+      }
+    },
+    "remove_guest": {
+      "name": "Remove guest",
+      "description": "Removes a guest: their invite and their next tap stop working at once.",
+      "fields": {
+        "guest_id": {
+          "name": "Guest id",
+          "description": "The id returned by Create guest."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_set_up": {
+      "message": "pingwa is not set up."
+    },
+    "no_external_url": {
+      "message": "Home Assistant has no external URL, so pingwa cannot reach this Home Assistant's webhook. Set one under Settings → System → Network (or enable Home Assistant Cloud), or switch the integration to polling (Settings → Devices & Services → pingwa → Reconfigure → Use polling) and create the action again: it is then delivered by polling, with no public URL needed."
+    },
+    "missing_scope": {
+      "message": "Your pingwa API key does not have the '{scope}' scope this needs. Create a key with the '{scope}' scope (or a full-access key) in the pingwa panel (pingwa.dev/app), then paste it under Settings → Devices & Services → pingwa → Reconfigure → Change the pingwa API key."
+    },
+    "root_key_required": {
+      "message": "This pingwa API key belongs to a secondary number; guests need a key of the account's main number. Paste one under Settings → Devices & Services → pingwa → Reconfigure → Change the pingwa API key."
+    },
+    "invalid_auth": {
+      "message": "pingwa rejected the API key. Paste a valid one under Settings → Devices & Services → pingwa → Reconfigure → Change the pingwa API key."
+    },
+    "guests_unavailable": {
+      "message": "pingwa guests are not available on this pingwa server yet. Your actions already work for your own taps; try the invite again later."
+    },
+    "guest_not_found": {
+      "message": "No guest with id {guest_id} on this pingwa number."
+    },
+    "api_error": {
+      "message": "pingwa refused the request (status {status}): {message}"
+    },
+    "cannot_connect": {
+      "message": "Could not reach pingwa: {error}"
     }
   }
 }

@@ -18,6 +18,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .action_services import async_register_action_services
 from .const import (
     ATTR_BUTTONS,
     ATTR_TEXT,
@@ -58,7 +59,8 @@ ASK_SCHEMA = vol.Schema(
 
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
-    """Register the pingwa.ask service (idempotent)."""
+    """Register the pingwa services (idempotent)."""
+    async_register_action_services(hass)
     if hass.services.has_service(DOMAIN, SERVICE_ASK):
         return
 
