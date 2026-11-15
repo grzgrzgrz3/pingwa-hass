@@ -62,6 +62,7 @@ from .const import (
     TRANSPORT_WEBHOOK,
     VERIFY_TIMEOUT,
 )
+from .ids import is_valid_id, path_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -213,7 +214,7 @@ class PingwaConfigFlow(
         self._verify_code = reg.get("verify_code")
         self._qr_svg = reg.get("qr_svg")
         self._qr_png = reg.get("qr_png")
-        if not self._reg_id or not self._claim_token:
+        if not is_valid_id(self._reg_id) or not self._claim_token:
             _LOGGER.error(
                 "pingwa registration response missing id/claim_token: %s",
                 list(reg),
@@ -432,7 +433,7 @@ class PingwaConfigFlow(
             else:
                 pingwa_webhook_id = registration.get("id")
                 secret = registration.get("secret")
-                if not pingwa_webhook_id or not secret:
+                if not is_valid_id(pingwa_webhook_id) or not secret:
                     _LOGGER.error(
                         "pingwa webhook registration response missing "
                         "id/secret: %s",
@@ -545,8 +546,11 @@ class PingwaConfigFlow(
         self, api_base: str, api_key: str, pingwa_webhook_id: str
     ) -> None:
         """Best-effort DELETE of a pingwa webhook subscription (ignore errors)."""
+        if not is_valid_id(pingwa_webhook_id):
+            _LOGGER.warning("pingwa webhook id is malformed; remote delete skipped")
+            return
         session = async_get_clientsession(self.hass)
-        url = f"{api_base}/v1/webhooks/{pingwa_webhook_id}"
+        url = f"{api_base}/v1/webhooks/{path_id(pingwa_webhook_id)}"
         headers = {"Authorization": f"Bearer {api_key}"}
         try:
             async with session.delete(
@@ -567,7 +571,7 @@ class PingwaConfigFlow(
         assert self._webhook_id is not None
         pingwa_webhook_id = registration.get("id")
         secret = registration.get("secret")
-        if not pingwa_webhook_id or not secret:
+        if not is_valid_id(pingwa_webhook_id) or not secret:
             _LOGGER.error(
                 "pingwa webhook registration response missing id/secret: %s",
                 list(registration),
@@ -656,7 +660,7 @@ class PingwaOptionsFlow(OptionsFlow):
             action_id = user_input["action_id"].strip()
             secret = user_input["secret"].strip()
             label = (user_input.get("label") or "").strip() or action_id
-            if not action_id:
+            if not is_valid_id(action_id):
                 errors["action_id"] = "invalid_action_id"
             elif not secret.startswith(ACTION_SECRET_PREFIX) or len(secret) <= len(
                 ACTION_SECRET_PREFIX
@@ -789,7 +793,7 @@ async def _poll_registration(
     claim_token: str,
 ) -> tuple[str, str | None]:
     """GET /v1/registrations/{id}. Return (status, masked phone or None)."""
-    url = f"{api_base}/v1/registrations/{reg_id}"
+    url = f"{api_base}/v1/registrations/{path_id(reg_id)}"
     headers = {"X-Claim-Token": claim_token}
     try:
         async with session.get(url, headers=headers) as resp:
@@ -819,7 +823,7 @@ async def _claim_registration(
     claim_token: str,
 ) -> str:
     """POST /v1/registrations/{id}/claim. Return the api_key on 200."""
-    url = f"{api_base}/v1/registrations/{reg_id}/claim"
+    url = f"{api_base}/v1/registrations/{path_id(reg_id)}/claim"
     headers = {"X-Claim-Token": claim_token}
     try:
         async with session.post(url, headers=headers) as resp:

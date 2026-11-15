@@ -48,6 +48,7 @@ from .const import (
     RECENT_RUNS_MAX,
     SIGNATURE_PREFIX,
 )
+from .ids import is_valid_id, path_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -322,13 +323,15 @@ class PingwaActionListener:
         if event.get("event", ACTION_TRIGGERED) != ACTION_TRIGGERED:
             return
         run_id = event.get("run_id")
-        if not isinstance(run_id, str) or not run_id:
+        if not is_valid_id(run_id):
+            # It goes into the result URL's path: not an id, not handled.
+            _LOGGER.warning("pingwa action event with a malformed run_id ignored")
             return
         async_fire_action(self.hass, self._recent, event)
         session = async_get_clientsession(self.hass)
         try:
             async with session.post(
-                f"{self._api_base}/v1/actions/events/{run_id}/result",
+                f"{self._api_base}/v1/actions/events/{path_id(run_id)}/result",
                 headers=self._headers,
                 json={"ok": True},
                 timeout=aiohttp.ClientTimeout(total=10),

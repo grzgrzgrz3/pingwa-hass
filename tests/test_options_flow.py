@@ -75,6 +75,21 @@ async def test_a_pasted_secret_must_look_like_one(hass, config_entry) -> None:
     assert CONF_ACTIONS not in entry.options
 
 
+async def test_a_pasted_action_id_must_be_a_pingwa_id(hass, config_entry) -> None:
+    """The id later goes into PATCH /v1/actions/{id}: only a pingwa id is kept."""
+    entry = _entry(config_entry, {})
+    await setup_entry(hass, entry)
+
+    form = await _open(hass, entry, "add_action")
+    result = await hass.config_entries.options.async_configure(
+        form["flow_id"], {"action_id": "../keys/k1", "secret": "whsec_pasted"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"action_id": "invalid_action_id"}
+    assert CONF_ACTIONS not in entry.options
+
+
 async def test_forget_an_action(hass, config_entry) -> None:
     entry = _entry(config_entry, {CONF_ACTIONS: {
         **KNOWN, "b2": {"label": "Gate", "secret": "whsec_b2"}}})

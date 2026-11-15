@@ -205,3 +205,22 @@ async def test_an_empty_answer_that_did_not_wait_does_not_spin(
     await asyncio.sleep(0.3)
 
     assert len(_calls(aioclient_mock, "GET", EVENTS_URL)) == 1
+
+
+async def test_a_pull_event_with_a_malformed_run_id_is_ignored(
+    hass, aioclient_mock
+) -> None:
+    """run_id goes into the result URL's path: a value that is not an id fires
+    nothing and posts nothing; the next good event is handled."""
+    bad = {**PULL_EVENT, "run_id": "../../keys"}
+    aioclient_mock.get(INBOX_URL, side_effect=_park)
+    aioclient_mock.get(EVENTS_URL, side_effect=_events_once([bad, PULL_EVENT]))
+    aioclient_mock.post(RESULT_URL, json={"run_id": RUN_ID, "result": "ok"})
+    events = async_capture_events(hass, EVENT_ACTION)
+
+    await setup_entry(hass, _poll_entry())
+    await _wait_for(lambda: _calls(aioclient_mock, "POST", RESULT_URL))
+
+    assert [e.data["run_id"] for e in events] == [RUN_ID]
+    posts = [c for c in aioclient_mock.mock_calls if c[0].upper() == "POST"]
+    assert [str(c[1]) for c in posts] == [RESULT_URL]

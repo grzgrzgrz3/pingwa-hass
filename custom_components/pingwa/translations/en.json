@@ -199,6 +199,9 @@
     },
     "cannot_connect": {
       "message": "Could not reach pingwa: {error}"
+    },
+    "invalid_id": {
+      "message": "{field} is not a pingwa id: an id has only letters, digits, '-' and '_' (at most 64). Copy it from the response of the service that created it."
     }
   },
   "options": {
@@ -237,7 +240,7 @@
       }
     },
     "error": {
-      "invalid_action_id": "Enter the action's id.",
+      "invalid_action_id": "Enter the action's id as pingwa shows it (letters, digits, '-' and '_' only).",
       "invalid_secret": "That is not an action secret: it starts with whsec_ (an API key starting with pw_ does not work here)."
     },
     "abort": {

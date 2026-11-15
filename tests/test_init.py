@@ -171,3 +171,20 @@ async def test_legacy_entry_without_transport_uses_webhook(
 
     with pytest.raises(ValueError):
         webhook.async_register(hass, DOMAIN, "probe", WEBHOOK_ID, _dummy_handler)
+
+
+async def test_unload_never_deletes_a_path_that_is_not_a_webhook_id(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """The stored pingwa webhook id goes into the DELETE path: a value that is
+    not an id (an old or edited entry) is skipped, no request sent."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, title=config_entry.title, unique_id=config_entry.unique_id,
+        data={**config_entry.data, "pingwa_webhook_id": "../keys/k1"},
+    )
+    await setup_entry(hass, entry)
+    before = len(aioclient_mock.mock_calls)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+    assert len(aioclient_mock.mock_calls) == before

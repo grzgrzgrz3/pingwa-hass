@@ -209,6 +209,23 @@ async def test_register_rate_limited(hass, aioclient_mock) -> None:
     assert result["reason"] == "rate_limited"
 
 
+async def test_register_answer_with_a_malformed_id_aborts(
+    hass, aioclient_mock
+) -> None:
+    """The registration id goes into the poll/claim paths: a value that is not
+    an id aborts (cannot_connect) and is never requested."""
+    aioclient_mock.post(REG_URL, status=201, json={**_reg_body(), "id": "../me"})
+
+    result = await _open_menu(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "register"}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+    assert [str(c[1]) for c in aioclient_mock.mock_calls] == [REG_URL]
+
+
 async def test_register_create_cannot_connect(hass, aioclient_mock) -> None:
     """A network error creating the registration aborts with cannot_connect."""
     aioclient_mock.post(REG_URL, exc=aiohttp.ClientError("boom"))

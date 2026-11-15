@@ -9,7 +9,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import voluptuous as vol
 from homeassistant.core import Context
-from homeassistant.exceptions import HomeAssistantError, Unauthorized
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+)
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.pingwa.const import (
@@ -479,6 +483,26 @@ async def test_remove_guest_deletes_it(hass, config_entry, aioclient_mock) -> No
     assert str(call[1]) == f"{GUESTS_URL}/g_42"
     assert call[3]["Authorization"] == f"Bearer {API_KEY}"
     assert response == {"removed": "g_42"}
+
+
+@pytest.mark.parametrize(
+    "guest_id",
+    ["../actions/act_1", "g/42", "g 42", "g%2F42", "g?x=1", "", "g" * 65],
+)
+async def test_remove_guest_refuses_an_id_that_is_not_a_pingwa_id(
+    hass, config_entry, aioclient_mock, guest_id
+) -> None:
+    """An id goes into the URL path: anything but [A-Za-z0-9_-]{1,64} is refused
+    before a request is sent (no DELETE of another route)."""
+    aioclient_mock.delete(f"{API_BASE}/v1/actions/act_1", json={"deleted": True})
+    await setup_entry(hass, config_entry)
+    before = len(aioclient_mock.mock_calls)
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, SERVICE_REMOVE_GUEST, {"guest_id": guest_id})
+
+    assert err.value.translation_key == "invalid_id"
+    assert len(aioclient_mock.mock_calls) == before
 
 
 async def test_remove_unknown_guest(hass, config_entry, aioclient_mock) -> None:

@@ -46,6 +46,7 @@ from .const import (
     TRANSPORT_POLL,
 )
 from .coordinator import PingwaCoordinator
+from .ids import is_valid_id, path_id
 from .inbox import PingwaInboxPoller
 from .services import async_register_services, async_remove_services
 
@@ -226,11 +227,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> b
 
     api_base: str = entry.data[CONF_API_BASE]
     api_key: str = entry.data[CONF_API_KEY]
-    pingwa_webhook_id: str = entry.data[CONF_PINGWA_WEBHOOK_ID]
+    pingwa_webhook_id = entry.data.get(CONF_PINGWA_WEBHOOK_ID)
+    if not is_valid_id(pingwa_webhook_id):
+        # It goes into the DELETE path: never let it reach another route.
+        _LOGGER.warning("pingwa webhook id is malformed; remote delete skipped")
+        return unload_ok
 
     # Best-effort remote cleanup: ignore network errors and hangs.
     session = async_get_clientsession(hass)
-    url = f"{api_base}/v1/webhooks/{pingwa_webhook_id}"
+    url = f"{api_base}/v1/webhooks/{path_id(pingwa_webhook_id)}"
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
         async with session.delete(

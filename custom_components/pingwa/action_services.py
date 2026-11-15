@@ -28,7 +28,7 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError
@@ -52,6 +52,7 @@ from .const import (
     SERVICE_REMOVE_GUEST,
     TRANSPORT_POLL,
 )
+from .ids import is_valid_id, path_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -252,7 +253,16 @@ async def _async_remove_guest(
 ) -> ServiceResponse:
     entry = _entry(hass)
     guest_id: str = call.data["guest_id"]
-    status, body = await _request(hass, entry, "DELETE", f"/v1/guests/{guest_id}")
+    if not is_valid_id(guest_id):
+        # It goes into the URL path: never let it reach another route.
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="invalid_id",
+            translation_placeholders={"field": "guest_id"},
+        )
+    status, body = await _request(
+        hass, entry, "DELETE", f"/v1/guests/{path_id(guest_id)}"
+    )
     if status == 404:
         raise _error("guest_not_found", guest_id=guest_id)
     if status != 200:
