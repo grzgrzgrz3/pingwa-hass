@@ -198,7 +198,7 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
 
 async def test_register_rate_limited(hass, aioclient_mock) -> None:
     """A 429 on registration aborts with rate_limited (no form to re-show)."""
-    aioclient_mock.post(REG_URL, status=429, json={"error": "rate_limited"})
+    aioclient_mock.post(REG_URL, status=429, json={"detail": {"error": "rate_limited"}})
 
     result = await _open_menu(hass)
     result = await hass.config_entries.flow.async_configure(
@@ -371,9 +371,11 @@ async def test_claim_expired_at_confirm(hass, aioclient_mock) -> None:
         f"{poll_url}/claim",
         status=410,
         json={
-            "error": "registration_expired",
-            "message": "The API key was already issued once.",
-            "action": "Register again.",
+            "detail": {
+                "error": "registration_expired",
+                "message": "The API key was already issued once.",
+                "action": "Register again.",
+            },
         },
     )
 
@@ -407,9 +409,11 @@ async def test_finish_webhook_rejected_falls_back_to_poll(
         f"{API_BASE}/v1/webhooks",
         status=422,
         json={
-            "error": "invalid_url",
-            "message": "URL must be a public HTTPS address.",
-            "action": "Expose your Home Assistant over HTTPS.",
+            "detail": {
+                "error": "invalid_url",
+                "message": "URL must be a public HTTPS address.",
+                "action": "Expose your Home Assistant over HTTPS.",
+            },
         },
     )
 
@@ -699,9 +703,11 @@ async def test_reconfigure_webhook_rejected(
         f"{API_BASE}/v1/webhooks",
         status=422,
         json={
-            "error": "invalid_url",
-            "message": "URL must be a public HTTPS address.",
-            "action": "Expose HA over HTTPS.",
+            "detail": {
+                "error": "invalid_url",
+                "message": "URL must be a public HTTPS address.",
+                "action": "Expose HA over HTTPS.",
+            },
         },
     )
 

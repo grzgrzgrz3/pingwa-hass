@@ -68,7 +68,7 @@ async def test_ask_timeout_returns_answered_false(
     hass, config_entry, aioclient_mock
 ) -> None:
     """A 408 (no answer within timeout) is a valid outcome, not an error."""
-    aioclient_mock.post(ASK_URL, status=408, json={"error": "timeout"})
+    aioclient_mock.post(ASK_URL, status=408, json={"detail": {"error": "timeout"}})
     await setup_entry(hass, config_entry)
 
     response = await hass.services.async_call(
@@ -110,7 +110,7 @@ async def test_ask_error_status_raises(
     aioclient_mock.post(
         ASK_URL,
         status=422,
-        json={"error": "invalid_buttons", "message": "Too many buttons."},
+        json={"detail": {"error": "invalid_buttons", "message": "Too many buttons."}},
     )
     await setup_entry(hass, config_entry)
 

@@ -35,6 +35,7 @@ from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.util import dt as dt_util
 
 from .actions import known_actions
+from .api_errors import error_fields, error_message
 from .const import (
     CONF_ACTIONS,
     CONF_API_BASE,
@@ -111,16 +112,27 @@ async def _json(resp: aiohttp.ClientResponse) -> Any:
 
 def _refusal(status: int, body: Any) -> HomeAssistantError:
     """A readable HomeAssistantError for a pingwa error answer."""
-    body = body if isinstance(body, dict) else {}
-    code = body.get("error")
+    fields = error_fields(body)
+    code = fields.get("error")
+    message = error_message(body) or "no details"
     if status == 401:
         return _error("invalid_auth")
-    if status == 403 and code == "insufficient_scope":
-        return _error("missing_scope", scope=body.get("required") or "manage")
-    if status == 403 and code == "root_key_required":
-        return _error("root_key_required")
-    message = body.get("message") or code or "no details"
+    if status == 403 and code in ("insufficient_scope", "root_key_required"):
+        scope = fields.get("required") if code == "insufficient_scope" else None
+        return _error("missing_scope", scope=scope or "manage", message=message)
     return _error("api_error", status=status, message=message)
+
+
+def _guests_off(status: int, body: Any) -> bool:
+    """POST /v1/guests answered "guests are switched off on this server".
+
+    settings.guests_enabled off: 404 not_found; a server without the route at
+    all: FastAPI's own 404 {"detail": "Not Found"}.
+    """
+    if status != 404:
+        return False
+    fields = error_fields(body)
+    return fields.get("error") == "not_found" or fields == {"message": "Not Found"}
 
 
 async def _request(
@@ -224,8 +236,7 @@ async def _async_create_guest(
         payload["hours"] = call.data["hours"]
 
     status, body = await _request(hass, entry, "POST", "/v1/guests", payload)
-    if status == 404 and isinstance(body, dict) and body.get("error") == "not_found":
-        # settings.guests_enabled is off on this server (POST answers 404).
+    if _guests_off(status, body):
         raise _error("guests_unavailable")
     if status != 201:
         raise _refusal(status, body)

@@ -185,7 +185,7 @@ async def test_a_key_without_the_listen_scope_does_not_crash_the_loop(
     aioclient_mock.get(INBOX_URL, side_effect=_park)
     aioclient_mock.get(
         EVENTS_URL, status=403,
-        json={"error": "insufficient_scope", "required": "actions:listen"},
+        json={"detail": {"error": "insufficient_scope", "required": "actions:listen"}},
     )
     entry = _poll_entry()
     await setup_entry(hass, entry)

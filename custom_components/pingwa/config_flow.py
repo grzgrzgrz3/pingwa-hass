@@ -39,6 +39,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import dt as dt_util
 
+from .api_errors import response_error_message
 from .const import (
     AUTHORIZE_URL,
     CONF_ACTIONS,
@@ -872,7 +873,7 @@ async def _register_webhook(
             if resp.status == 201:
                 return await resp.json()
             if resp.status in (409, 422):
-                message = await _error_message(resp)
+                message = await response_error_message(resp)
                 raise WebhookRejected(message)
             _LOGGER.error(
                 "Unexpected status %s registering pingwa webhook", resp.status
@@ -882,15 +883,6 @@ async def _register_webhook(
         raise CannotConnect from err
 
 
-async def _error_message(resp: aiohttp.ClientResponse) -> str | None:
-    """Extract the {error, message, action} message from an error body."""
-    try:
-        body = await resp.json()
-    except (aiohttp.ClientError, ValueError):
-        return None
-    if isinstance(body, dict):
-        return body.get("message") or body.get("error")
-    return None
 
 
 class CannotConnect(Exception):

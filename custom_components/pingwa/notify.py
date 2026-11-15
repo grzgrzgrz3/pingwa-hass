@@ -16,6 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .api_errors import response_error_message
 from .const import ATTR_TEXT
 from .coordinator import pingwa_device_info
 
@@ -63,7 +64,7 @@ class PingwaNotifyEntity(NotifyEntity):
             ) as resp:
                 if resp.status == 202:
                     return
-                api_message = await _error_message(resp)
+                api_message = await response_error_message(resp)
                 if resp.status == 401:
                     _LOGGER.error(
                         "pingwa notify: API key rejected (401) — reconfigure"
@@ -85,14 +86,3 @@ class PingwaNotifyEntity(NotifyEntity):
             raise HomeAssistantError("pingwa notify timed out") from err
         except aiohttp.ClientError as err:
             raise HomeAssistantError(f"Could not reach pingwa: {err}") from err
-
-
-async def _error_message(resp: aiohttp.ClientResponse) -> str | None:
-    """Extract the {error, message, action} message from an error body."""
-    try:
-        body = await resp.json()
-    except (aiohttp.ClientError, ValueError):
-        return None
-    if isinstance(body, dict):
-        return body.get("message") or body.get("error")
-    return None

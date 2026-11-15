@@ -68,7 +68,7 @@ async def test_quota_warning_does_not_raise(
     aioclient_mock.post(
         NOTIFY_URL,
         status=429,
-        json={"error": "rate_limited", "message": "Monthly quota exceeded."},
+        json={"detail": {"error": "rate_limited", "message": "Monthly quota exceeded."}},
     )
     await setup_entry(hass, config_entry)
 
@@ -86,7 +86,7 @@ async def test_auth_error_logged(
     hass, config_entry, aioclient_mock, caplog
 ) -> None:
     """A 401 is logged as an auth error, not raised."""
-    aioclient_mock.post(NOTIFY_URL, status=401, json={"error": "invalid_key"})
+    aioclient_mock.post(NOTIFY_URL, status=401, json={"detail": {"error": "invalid_key"}})
     await setup_entry(hass, config_entry)
 
     await hass.services.async_call(
@@ -113,7 +113,7 @@ async def test_unexpected_status_raises(
 ) -> None:
     """An unexpected non-202 status raises HomeAssistantError."""
     aioclient_mock.post(
-        NOTIFY_URL, status=500, json={"error": "server_error", "message": "boom"}
+        NOTIFY_URL, status=500, json={"detail": {"error": "server_error", "message": "boom"}}
     )
     await setup_entry(hass, config_entry)
 

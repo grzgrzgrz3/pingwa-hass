@@ -19,6 +19,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .action_services import async_register_action_services
+from .api_errors import response_error_message
 from .const import (
     ATTR_BUTTONS,
     ATTR_TEXT,
@@ -101,7 +102,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                     if call.return_response:
                         return body if isinstance(body, dict) else {"result": body}
                     return None
-                message = await _error_message(resp)
+                message = await response_error_message(resp)
                 raise HomeAssistantError(
                     f"pingwa ask failed with status {resp.status}"
                     + (f": {message}" if message else "")
@@ -125,14 +126,3 @@ def async_remove_services(hass: HomeAssistant) -> None:
     """Remove every pingwa service (the entry is unloading)."""
     for service in _SERVICES:
         hass.services.async_remove(DOMAIN, service)
-
-
-async def _error_message(resp: aiohttp.ClientResponse) -> str | None:
-    """Extract the {error, message, action} message from an error body."""
-    try:
-        body = await resp.json()
-    except (aiohttp.ClientError, ValueError):
-        return None
-    if isinstance(body, dict):
-        return body.get("message") or body.get("error")
-    return None

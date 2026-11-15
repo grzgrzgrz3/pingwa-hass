@@ -63,6 +63,11 @@ CREATED_GUEST = {
 }
 
 
+def _detail(**fields) -> dict:
+    """pingwa's error answer: FastAPI's envelope around {error, message, action}."""
+    return {"detail": fields}
+
+
 def _body(call) -> dict:
     body = call[2]
     return json.loads(body) if isinstance(body, (bytes, str)) else body
@@ -208,14 +213,17 @@ async def test_create_action_with_a_scoped_key_explains_the_fix(
     hass.config.external_url = EXTERNAL_URL
     aioclient_mock.post(
         ACTIONS_URL, status=403,
-        json={"error": "insufficient_scope", "required": "manage",
-              "message": "This API key does not have the 'manage' scope."},
+        json=_detail(error="insufficient_scope", required="manage",
+                     message="This API key does not have the 'manage' scope.",
+                     action="Use a key with the 'manage' scope."),
     )
     await setup_entry(hass, config_entry)
 
     with pytest.raises(HomeAssistantError, match="'manage' scope") as err:
         await _call(hass, SERVICE_CREATE_ACTION, {"label": "Garage door"})
 
+    assert err.value.translation_key == "missing_scope"
+    assert "This API key does not have the 'manage' scope." in str(err.value)
     assert "Reconfigure" in str(err.value)
 
 
@@ -226,12 +234,62 @@ async def test_create_action_passes_the_api_message_through(
     hass.config.external_url = EXTERNAL_URL
     aioclient_mock.post(
         ACTIONS_URL, status=409,
-        json={"error": "label_taken", "message": "This number already has an "
-              "active action with this label (ignoring case)."},
+        json=_detail(error="label_taken", message="This number already has an "
+                     "active action with this label (ignoring case).",
+                     action="Choose another label."),
     )
     await setup_entry(hass, config_entry)
 
     with pytest.raises(HomeAssistantError, match="already has an active action"):
+        await _call(hass, SERVICE_CREATE_ACTION, {"label": "Garage door"})
+
+
+async def test_create_action_shows_a_refused_target_url(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """422 invalid_target_url (the public-host check) carries pingwa's message."""
+    hass.config.external_url = EXTERNAL_URL
+    aioclient_mock.post(
+        ACTIONS_URL, status=422,
+        json=_detail(error="invalid_target_url",
+                     message="target_url must be a public https URL.",
+                     action="Use a publicly reachable https endpoint."),
+    )
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError, match="must be a public https URL"):
+        await _call(hass, SERVICE_CREATE_ACTION, {"label": "Garage door"})
+
+
+async def test_create_action_shows_a_validation_error(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """422 from the request model (FastAPI's list of errors): its msg is shown."""
+    hass.config.external_url = EXTERNAL_URL
+    aioclient_mock.post(
+        ACTIONS_URL, status=422,
+        json={"detail": [{"type": "value_error", "loc": ["body", "target_url"],
+                          "msg": "Value error, target_url must be https",
+                          "input": "http://x"}]},
+    )
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError, match="target_url must be https"):
+        await _call(hass, SERVICE_CREATE_ACTION, {"label": "Garage door"})
+
+
+async def test_create_action_still_reads_a_flat_error_body(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A body without the envelope ({error, message}) is read the same way."""
+    hass.config.external_url = EXTERNAL_URL
+    aioclient_mock.post(
+        ACTIONS_URL, status=409,
+        json={"error": "label_taken", "message": "Label already used."},
+    )
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError, match="Label already used"):
         await _call(hass, SERVICE_CREATE_ACTION, {"label": "Garage door"})
 
 
@@ -322,17 +380,41 @@ async def test_create_guest_when_guests_are_off_on_the_server(
     """Ruling 6: 404 not_found (guests switched off) is a plain message."""
     aioclient_mock.post(
         GUESTS_URL, status=404,
-        json={"error": "not_found", "message": "Guests are not available yet.",
-              "action": "Try again later."},
+        json=_detail(error="not_found", message="Guests are not available yet.",
+                     action="Try again later."),
     )
     await setup_entry(hass, config_entry)
 
     with pytest.raises(
         HomeAssistantError,
         match="guests are not available on this pingwa server yet",
-    ):
+    ) as err:
         await _call(hass, SERVICE_CREATE_GUEST,
                     {"name": "Anna", "actions": ["a1b2c3d4"]})
+
+    assert err.value.translation_key == "guests_unavailable"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"error": "not_found", "message": "Guests are not available yet."},
+        {"detail": "Not Found"},
+    ],
+    ids=["flat-body", "no-guests-route"],
+)
+async def test_create_guest_when_guests_are_off_other_shapes(
+    hass, config_entry, aioclient_mock, answer
+) -> None:
+    """The flat shape, and a server without the route at all, read the same."""
+    aioclient_mock.post(GUESTS_URL, status=404, json=answer)
+    await setup_entry(hass, config_entry)
+
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, SERVICE_CREATE_GUEST,
+                    {"name": "Anna", "actions": ["a1b2c3d4"]})
+
+    assert err.value.translation_key == "guests_unavailable"
 
 
 async def test_create_guest_with_a_scoped_key_explains_the_fix(
@@ -340,30 +422,37 @@ async def test_create_guest_with_a_scoped_key_explains_the_fix(
 ) -> None:
     aioclient_mock.post(
         GUESTS_URL, status=403,
-        json={"error": "insufficient_scope", "required": "manage"},
+        json=_detail(error="insufficient_scope", required="manage",
+                     message="This API key does not have the 'manage' scope."),
     )
     await setup_entry(hass, config_entry)
 
-    with pytest.raises(HomeAssistantError, match="'manage' scope"):
+    with pytest.raises(HomeAssistantError, match="'manage' scope") as err:
         await _call(hass, SERVICE_CREATE_GUEST,
                     {"name": "Anna", "actions": ["a1b2c3d4"]})
+
+    assert err.value.translation_key == "missing_scope"
+    assert err.value.translation_placeholders["scope"] == "manage"
 
 
 async def test_create_guest_with_a_secondary_numbers_key(
     hass, config_entry, aioclient_mock
 ) -> None:
     """403 root_key_required: guests need the account's main number's key."""
+    message = ("Team management needs a key of the account's main number or a "
+               "panel login; this key belongs to a secondary number.")
     aioclient_mock.post(
         GUESTS_URL, status=403,
-        json={"error": "root_key_required", "message": "Team management needs a key "
-              "of the account's main number or a panel login; this key belongs to a "
-              "secondary number."},
+        json=_detail(error="root_key_required", message=message),
     )
     await setup_entry(hass, config_entry)
 
-    with pytest.raises(HomeAssistantError, match="main number"):
+    with pytest.raises(HomeAssistantError, match="main number") as err:
         await _call(hass, SERVICE_CREATE_GUEST,
                     {"name": "Anna", "actions": ["a1b2c3d4"]})
+
+    assert err.value.translation_key == "missing_scope"
+    assert message in str(err.value)
 
 
 async def test_create_guest_unreachable(hass, config_entry, aioclient_mock) -> None:
@@ -394,8 +483,8 @@ async def test_remove_guest_deletes_it(hass, config_entry, aioclient_mock) -> No
 async def test_remove_unknown_guest(hass, config_entry, aioclient_mock) -> None:
     aioclient_mock.delete(
         f"{GUESTS_URL}/g_nope", status=404,
-        json={"error": "guest_not_found",
-              "message": "No guest with this id on this number."},
+        json=_detail(error="guest_not_found",
+                     message="No guest with this id on this number."),
     )
     await setup_entry(hass, config_entry)
 
@@ -406,7 +495,8 @@ async def test_remove_unknown_guest(hass, config_entry, aioclient_mock) -> None:
 async def test_remove_guest_with_a_scoped_key(hass, config_entry, aioclient_mock) -> None:
     aioclient_mock.delete(
         f"{GUESTS_URL}/g_42", status=403,
-        json={"error": "insufficient_scope", "required": "manage"},
+        json=_detail(error="insufficient_scope", required="manage",
+                     message="This API key does not have the 'manage' scope."),
     )
     await setup_entry(hass, config_entry)
 
