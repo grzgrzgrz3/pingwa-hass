@@ -13,7 +13,10 @@ It also provides:
 - a **`notify.pingwa` entity** — send WhatsApp messages with
   `notify.send_message`,
 - a **`pingwa.ask` service** — send a question (optionally with up to 3
-  buttons), wait for the answer, and get it back as service response data.
+  buttons), wait for the answer, and get it back as service response data,
+- **actions** — buttons you (or a guest) tap in WhatsApp that fire a
+  `pingwa_action` event, a blueprint to run a script on a tap, and services to
+  create actions and invite or remove guests.
 
 ## Requirements
 
@@ -138,7 +141,146 @@ automation:
               entity_id: switch.garage_door
 ```
 
+## Actions: WhatsApp as a remote control
+
+An **action** is a named button you tap in WhatsApp (write `menu` to the pingwa
+number, tap it). Each tap fires a **`pingwa_action`** event in Home Assistant,
+so an automation can open the garage door, toggle a light or run a script.
+Team members and guests you invite can tap your actions too; the event says who
+tapped.
+
+### Create an action: `pingwa.create_action`
+
+```yaml
+action:
+  - action: pingwa.create_action
+    data:
+      label: "Garage door"        # the button's text, 1–20 characters
+      confirm: true               # optional: ask "Run Garage door? Yes / Cancel"
+      reply_ok: "Opening the garage door"  # optional: what the tapper hears
+    response_variable: created    # {action_id, label, delivery, target_url}
+```
+
+What the integration does with it depends on the transport:
+
+- **Webhook transport** — the action's `target_url` is this integration's own
+  webhook on Home Assistant's external URL (the same webhook replies arrive on).
+  If Home Assistant has no external URL, the service says so: set one under
+  **Settings → System → Network** (or enable Home Assistant Cloud), or switch to
+  polling and create the action again.
+- **Polling transport** (LAN-only, no public URL) — the action is created
+  without a `target_url`, so pingwa keeps each tap for a listener, and the
+  integration's listener is switched on: it long-polls pingwa for taps
+  (`GET /v1/actions/events`), fires the event and answers the tap.
+
+The action's signing secret, which pingwa shows only once, is stored in the
+config entry and never returned by the service.
+
+**An action you made elsewhere** (curl, the pingwa panel): point its
+`target_url` at this integration's webhook (shown in the options form), then
+open **Settings → Devices & Services → pingwa → Configure → Add the secret of an
+action made elsewhere** and paste its id and `whsec_…` secret. Without the
+secret, its deliveries are refused. For an action with no `target_url`, turn on
+**Configure → Receive actions by polling** instead.
+
+### The `pingwa_action` event
+
+| Field | Description |
+|---|---|
+| `action_id` | pingwa id of the action |
+| `action` | the action's label |
+| `actor` | who tapped: `{"name": …, "role": …}` |
+| `role` | `owner`, `member` or `guest` (same as `actor.role`) |
+| `run_id` | id of this tap; the event fires once per `run_id` |
+| `triggered_at` | when it was tapped (ISO 8601) |
+| `context` | only for a tap on an alert's button: `{"message_id", "ref"}` |
+
+The event never carries a phone number. The answer to pingwa is an empty
+`200`, so whoever tapped hears the action's `reply_ok` (or "Done").
+
+How a tap is checked before the event fires:
+
+- **Webhook:** the body must be signed (`X-Pingwa-Signature`) with the secret
+  of the action it names. A body no known secret signs gets a `401`. A
+  `triggered_at` more than 5 minutes old (or ahead) is refused as a replay. The
+  event fires inside the webhook handler, before it answers.
+- **Polling:** taps come over the authenticated API with the integration's own
+  key.
+
+```yaml
+automation:
+  - alias: "Garage door from WhatsApp"
+    triggers:
+      - trigger: event
+        event_type: pingwa_action
+        event_data:
+          action_id: "a1b2c3d4"
+    actions:
+      - action: cover.open_cover
+        target:
+          entity_id: cover.garage_door
+      - action: system_log.write
+        data:
+          message: "Garage opened by {{ trigger.event.data.actor.name }} ({{ trigger.event.data.role }})"
+```
+
+### Blueprint: run a script when a pingwa action is tapped
+
+[`blueprints/automation/pingwa/run_script_on_action.yaml`](blueprints/automation/pingwa/run_script_on_action.yaml)
+asks for an action id and a script, and runs the script on every tap of that
+action. The script gets the variables `action`, `action_id`, `actor_name`,
+`actor_role` and `run_id`.
+
+[![Import the blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgrzgrzgrz3%2Fpingwa-hass%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fpingwa%2Frun_script_on_action.yaml)
+
+Or **Settings → Automations & Scenes → Blueprints → Import blueprint** and paste
+`https://github.com/grzgrzgrz3/pingwa-hass/blob/main/blueprints/automation/pingwa/run_script_on_action.yaml`.
+
+### Guests: `pingwa.create_guest` and `pingwa.remove_guest`
+
+A guest gets your chosen actions in their own WhatsApp and nothing else (they
+never see your messages). Create one at check-in and remove them at check-out,
+for example from a calendar automation:
+
+```yaml
+action:
+  - action: pingwa.create_guest
+    data:
+      name: "Anna"
+      actions: ["a1b2c3d4"]       # action ids
+      days: 3                     # or expires_at: "2026-12-01 18:00:00"
+      hours:                      # optional, as pingwa takes it
+        days: [1, 2, 3, 4, 5]     # 1 = Monday
+        from: "08:00"
+        to: "16:00"
+        timezone: "Europe/Warsaw"
+    response_variable: guest      # {guest_id, link, guest}
+  - action: notify.send_message
+    target:
+      entity_id: notify.pingwa
+    data:
+      message: "Invite for Anna: {{ guest.link }}"
+```
+
+Send the guest the `link`: it opens WhatsApp with their `join guest-…` message
+ready to send. Without `days` or `expires_at`, pingwa's default length applies.
+Remove a guest with `pingwa.remove_guest` and `guest_id: "{{ guest.guest_id }}"`.
+
+Both services use the integration's API key, which needs the `manage` scope and
+must belong to the account's main number. Keys from "Sign in to pingwa" have
+full access. If a key lacks the scope, the service says how to replace it
+(**Reconfigure → Change the pingwa API key**).
+
 ## Known limitations
+
+- **Guests are not open on pingwa yet.** Until they are, `pingwa.create_guest`
+  fails with "guests are not available on this pingwa server yet". Actions
+  already work for your own taps.
+- **One pull listener per number.** pingwa hands each tap of an action with no
+  `target_url` to a single listener. Leave **Receive actions by polling** off if
+  `pingwa listen` (or another Home Assistant) already listens for the same
+  number. It is off unless you turn it on or create an action on a polling
+  install.
 
 - **Webhook transport: auto-deactivated subscriptions are silent.** If
   deliveries to your Home Assistant fail repeatedly (e.g. your public URL
