@@ -30,6 +30,7 @@ from .actions import (
     async_handle_action_delivery,
     match_action_secret,
 )
+from .client import pingwa_headers
 from .const import (
     CONF_API_BASE,
     CONF_API_KEY,
@@ -264,7 +265,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> b
     # Best-effort remote cleanup: ignore network errors and hangs.
     session = async_get_clientsession(hass)
     url = f"{api_base}/v1/webhooks/{path_id(pingwa_webhook_id)}"
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = pingwa_headers(api_key)
     try:
         async with session.delete(
             url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)

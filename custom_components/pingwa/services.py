@@ -19,18 +19,22 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .action_services import async_register_action_services
-from .api_errors import error_message, response_body
+from .api_errors import error_fields, error_message, response_body
+from .client import pingwa_headers
 from .const import (
     ATTR_BUTTONS,
     ATTR_TEXT,
     ATTR_TIMEOUT,
+    ATTR_TO,
     DEFAULT_ASK_TIMEOUT,
     DOMAIN,
     SERVICE_ASK,
     SERVICE_CREATE_ACTION,
     SERVICE_CREATE_GUEST,
     SERVICE_REMOVE_GUEST,
+    TO_MAX,
 )
+from .send import NO_DELIVERABLE, describe_skipped, normalize_to, skipped_of
 
 _SERVICES = (
     SERVICE_ASK,
@@ -54,6 +58,10 @@ ASK_SCHEMA = vol.Schema(
         # min 5 matches the services.yaml number selector, so raw YAML calls
         # get the same bound as the UI.
         vol.Optional(ATTR_TIMEOUT): vol.All(vol.Coerce(int), vol.Range(min=5)),
+        # "me", "team" or member names / ids (pingwa resolves and checks them).
+        vol.Optional(ATTR_TO): vol.All(
+            cv.ensure_list, [cv.string], vol.Length(max=TO_MAX)
+        ),
     }
 )
 
@@ -78,17 +86,18 @@ def async_register_services(hass: HomeAssistant) -> None:
         timeout: int | None = call.data.get(ATTR_TIMEOUT)
         if timeout is not None:
             payload[ATTR_TIMEOUT] = timeout
+        if (to := normalize_to(call.data.get(ATTR_TO))) is not None:
+            payload[ATTR_TO] = to
 
         session = async_get_clientsession(hass)
         http_timeout = aiohttp.ClientTimeout(
             total=(timeout or DEFAULT_ASK_TIMEOUT) + _HTTP_TIMEOUT_MARGIN
         )
-        headers = {"Authorization": f"Bearer {runtime.api_key}"}
 
         try:
             async with session.post(
                 f"{runtime.api_base}/v1/ask",
-                headers=headers,
+                headers=pingwa_headers(runtime.api_key),
                 json=payload,
                 timeout=http_timeout,
             ) as resp:
@@ -98,13 +107,30 @@ def async_register_services(hass: HomeAssistant) -> None:
                     if call.return_response:
                         return {"answered": False}
                     return None
+                body = await response_body(resp)
                 if resp.status == 200:
                     runtime.monthly_limit.sent(hass)
-                    body = await resp.json()
+                    # A team / member ask also carries group_id, recipients
+                    # and skipped; it is returned as pingwa sent it.
+                    if skipped := skipped_of(body):
+                        _LOGGER.warning(
+                            "pingwa ask: not delivered to %s", describe_skipped(skipped)
+                        )
                     if call.return_response:
                         return body if isinstance(body, dict) else {"result": body}
                     return None
-                body = await response_body(resp)
+                detail = error_fields(body)
+                if resp.status == 409 and detail.get("error") == NO_DELIVERABLE:
+                    # Nobody can get it now: not a failure of the automation,
+                    # but nobody can answer either.
+                    skipped = skipped_of(detail)
+                    _LOGGER.warning(
+                        "pingwa ask: nobody got it, nothing was sent or counted: %s",
+                        describe_skipped(skipped) or "no detail",
+                    )
+                    if call.return_response:
+                        return {"answered": False, "delivered": False, "skipped": skipped}
+                    return None
                 if resp.status == 402:
                     runtime.monthly_limit.refused(hass, body)
                 message = error_message(body)

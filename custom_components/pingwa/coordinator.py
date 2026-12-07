@@ -18,6 +18,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .client import pingwa_headers
 from .const import CONF_API_BASE, CONF_API_KEY, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ class PingwaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Fetch the current account status from pingwa."""
         session = async_get_clientsession(self.hass)
         url = f"{self._api_base}/v1/me"
-        headers = {"Authorization": f"Bearer {self._api_key}"}
+        headers = pingwa_headers(self._api_key)
         try:
             async with session.get(
                 url,

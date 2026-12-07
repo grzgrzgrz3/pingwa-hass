@@ -37,6 +37,7 @@ from homeassistant.util import dt as dt_util
 
 from .actions import known_actions
 from .api_errors import error_fields, error_message
+from .client import pingwa_headers
 from .const import (
     CONF_ACTIONS,
     CONF_API_BASE,
@@ -146,7 +147,7 @@ async def api_request(
 ) -> tuple[int, Any]:
     """One authenticated pingwa API call: (status, parsed JSON body or None)."""
     session = async_get_clientsession(hass)
-    headers = {"Authorization": f"Bearer {entry.data[CONF_API_KEY]}"}
+    headers = pingwa_headers(entry.data[CONF_API_KEY])
     try:
         async with session.request(
             method,

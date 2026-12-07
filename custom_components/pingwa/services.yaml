@@ -21,6 +21,12 @@ ask:
           max: 86400
           unit_of_measurement: seconds
           mode: box
+    to:
+      required: false
+      example: "team"
+      selector:
+        text:
+          multiple: true
 create_action:
   fields:
     label:

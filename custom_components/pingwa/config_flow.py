@@ -40,6 +40,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import dt as dt_util
 
 from .api_errors import response_error_message
+from .client import pingwa_headers
 from .const import (
     AUTHORIZE_URL,
     CONF_ACTIONS,
@@ -47,6 +48,7 @@ from .const import (
     CONF_API_KEY,
     CONF_CURSOR,
     CONF_LISTEN_ACTIONS,
+    CONF_NOTIFY_TO,
     CONF_PINGWA_WEBHOOK_ID,
     CONF_TRANSPORT,
     CONF_WEBHOOK_ID,
@@ -63,6 +65,7 @@ from .const import (
     VERIFY_TIMEOUT,
 )
 from .ids import is_valid_id, path_id
+from .send import parse_to_text, to_text
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -551,7 +554,7 @@ class PingwaConfigFlow(
             return
         session = async_get_clientsession(self.hass)
         url = f"{api_base}/v1/webhooks/{path_id(pingwa_webhook_id)}"
-        headers = {"Authorization": f"Bearer {api_key}"}
+        headers = pingwa_headers(api_key)
         try:
             async with session.delete(
                 url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)
@@ -615,8 +618,9 @@ ACTION_SECRET_PREFIX = "whsec_"
 
 
 class PingwaOptionsFlow(OptionsFlow):
-    """Options for pingwa actions.
+    """Options for pingwa: who notify.pingwa sends to, and actions.
 
+    * recipients: who notify.pingwa sends to (me, team or chosen members);
     * add_action: paste the id and secret of an action made outside HA (curl,
       the panel), so its signed deliveries to this webhook are verified;
     * remove_action: forget an action's secret (its deliveries are then refused);
@@ -628,7 +632,8 @@ class PingwaOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Pick what to change."""
         return self.async_show_menu(
-            step_id="init", menu_options=["add_action", "remove_action", "listen"]
+            step_id="init",
+            menu_options=["recipients", "add_action", "remove_action", "listen"],
         )
 
     def _actions(self) -> dict[str, dict[str, Any]]:
@@ -650,6 +655,39 @@ class PingwaOptionsFlow(OptionsFlow):
             )
         except NoURLAvailableError:
             return "none (no external URL)"
+
+    async def async_step_recipients(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Who notify.pingwa sends to: me, team, or member names / ids."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                to = parse_to_text(user_input.get(CONF_NOTIFY_TO) or "")
+            except ValueError:
+                errors[CONF_NOTIFY_TO] = "invalid_recipients"
+            else:
+                options = {
+                    k: v for k, v in self.config_entry.options.items()
+                    if k != CONF_NOTIFY_TO
+                }
+                if to is not None:
+                    options[CONF_NOTIFY_TO] = to
+                return self.async_create_entry(data=options)
+
+        current = to_text(self.config_entry.options.get(CONF_NOTIFY_TO))
+        return self.async_show_form(
+            step_id="recipients",
+            data_schema=vol.Schema(
+                # suggested, not default: a cleared field means "me".
+                {
+                    vol.Optional(
+                        CONF_NOTIFY_TO, description={"suggested_value": current}
+                    ): str
+                }
+            ),
+            errors=errors,
+        )
 
     async def async_step_add_action(
         self, user_input: dict[str, Any] | None = None
@@ -773,7 +811,7 @@ async def _create_registration(
     url = f"{api_base}/v1/registrations"
     body = {"key_name": DEFAULT_KEY_NAME}
     try:
-        async with session.post(url, json=body) as resp:
+        async with session.post(url, headers=pingwa_headers(), json=body) as resp:
             if resp.status == 201:
                 return await resp.json()
             if resp.status == 429:
@@ -794,7 +832,7 @@ async def _poll_registration(
 ) -> tuple[str, str | None]:
     """GET /v1/registrations/{id}. Return (status, masked phone or None)."""
     url = f"{api_base}/v1/registrations/{path_id(reg_id)}"
-    headers = {"X-Claim-Token": claim_token}
+    headers = {**pingwa_headers(), "X-Claim-Token": claim_token}
     try:
         async with session.get(url, headers=headers) as resp:
             if resp.status == 404:
@@ -824,7 +862,7 @@ async def _claim_registration(
 ) -> str:
     """POST /v1/registrations/{id}/claim. Return the api_key on 200."""
     url = f"{api_base}/v1/registrations/{path_id(reg_id)}/claim"
-    headers = {"X-Claim-Token": claim_token}
+    headers = {**pingwa_headers(), "X-Claim-Token": claim_token}
     try:
         async with session.post(url, headers=headers) as resp:
             if resp.status == 200:
@@ -853,7 +891,7 @@ async def _validate_api_key(
 ) -> dict[str, Any]:
     """Validate the API key against GET /v1/me. Raise on failure."""
     url = f"{api_base}/v1/me"
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = pingwa_headers(api_key)
     try:
         async with session.get(url, headers=headers) as resp:
             if resp.status == 401:
@@ -871,7 +909,7 @@ async def _register_webhook(
 ) -> dict[str, Any]:
     """POST /v1/webhooks to pingwa. Return {id, secret, ...} on success."""
     endpoint = f"{api_base}/v1/webhooks"
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = pingwa_headers(api_key)
     try:
         async with session.post(endpoint, headers=headers, json={"url": url}) as resp:
             if resp.status == 201:
