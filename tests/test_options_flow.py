@@ -1,4 +1,7 @@
-"""Tests for the pingwa options flow: action secrets and the pull listener."""
+"""Tests for the pingwa options flow: action secrets and the pull listener.
+
+Who notify.pingwa sends to is in test_team_send.py.
+"""
 
 from __future__ import annotations
 
@@ -31,7 +34,8 @@ def _entry(config_entry: MockConfigEntry, options: dict) -> MockConfigEntry:
 async def _open(hass, entry, step: str):
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert set(result["menu_options"]) == {"add_action", "remove_action", "listen"}
+    assert set(result["menu_options"]) == {
+        "recipients", "add_action", "remove_action", "listen"}
     return await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": step}
     )

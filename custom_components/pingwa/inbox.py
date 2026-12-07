@@ -22,6 +22,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .client import pingwa_headers
 from .const import (
     CONF_API_BASE,
     CONF_API_KEY,
@@ -161,7 +162,7 @@ class PingwaInboxPoller:
         params: dict[str, Any] = {"wait": INBOX_WAIT}
         if self._cursor:
             params["since"] = self._cursor
-        headers = {"Authorization": f"Bearer {self._api_key}"}
+        headers = pingwa_headers(self._api_key)
         async with session.get(
             f"{self._api_base}/v1/inbox",
             params=params,

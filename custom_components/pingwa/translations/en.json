@@ -99,12 +99,17 @@
       "account_active": {
         "name": "Account Active"
       }
+    },
+    "notify": {
+      "team": {
+        "name": "Team"
+      }
     }
   },
   "services": {
     "ask": {
       "name": "Ask on WhatsApp",
-      "description": "Sends a question to WhatsApp via pingwa and optionally waits for the answer. Returns the reply as response data when answered within the timeout; returns answered: false on timeout.",
+      "description": "Sends a question to WhatsApp via pingwa and optionally waits for the answer. Returns the reply as response data when answered within the timeout; returns answered: false on timeout. A question to the team or to members also returns group_id, recipients and skipped; when nobody can get it, it returns delivered: false and skipped.",
       "fields": {
         "text": {
           "name": "Text",
@@ -117,6 +122,10 @@
         "timeout": {
           "name": "Timeout",
           "description": "How long pingwa waits for an answer, in seconds."
+        },
+        "to": {
+          "name": "To",
+          "description": "Who gets it: me (default, your own phone), team (you plus every active member of your pingwa team), or member names or ids (up to 25)."
         }
       }
     },
@@ -207,9 +216,10 @@
   "options": {
     "step": {
       "init": {
-        "title": "pingwa actions",
-        "description": "Actions are buttons you tap in WhatsApp after writing menu; each tap fires the pingwa_action event here. What would you like to change?",
+        "title": "pingwa options",
+        "description": "Who notify.pingwa sends to, and actions: buttons you tap in WhatsApp after writing menu; each tap fires the pingwa_action event here. What would you like to change?",
         "menu_options": {
+          "recipients": "Who notify.pingwa sends to",
           "add_action": "Add the secret of an action made elsewhere",
           "remove_action": "Forget an action",
           "listen": "Receive actions by polling (no public URL)"
@@ -237,11 +247,19 @@
         "data": {
           "listen_actions": "Receive actions by polling"
         }
+      },
+      "recipients": {
+        "title": "Who notify.pingwa sends to",
+        "description": "Type me (only your own phone, the default), team (you plus every active member of your pingwa team) or member names or ids separated by commas, for example: me, Member B. Members need only WhatsApp. notify.pingwa_team always sends to the team, whatever you set here. pingwa checks the names at each send: an unknown name makes the send fail with pingwa's message.",
+        "data": {
+          "notify_to": "Send to"
+        }
       }
     },
     "error": {
       "invalid_action_id": "Enter the action's id as pingwa shows it (letters, digits, '-' and '_' only).",
-      "invalid_secret": "That is not an action secret: it starts with whsec_ (an API key starting with pw_ does not work here)."
+      "invalid_secret": "That is not an action secret: it starts with whsec_ (an API key starting with pw_ does not work here).",
+      "invalid_recipients": "At most 25 members, separated by commas."
     },
     "abort": {
       "no_actions": "This Home Assistant knows no action secret yet. Create one with the pingwa.create_action service or add one first."

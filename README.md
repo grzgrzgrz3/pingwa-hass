@@ -11,7 +11,8 @@ fires a `pingwa_reply` event you can trigger automations on.
 It also provides:
 
 - a **`notify.pingwa` entity** — send WhatsApp messages with
-  `notify.send_message`,
+  `notify.send_message`, and **`notify.pingwa_team`** to reach your whole
+  household (see [Send to your household](#send-to-your-household)),
 - a **`pingwa.ask` service** — send a question (optionally with up to 3
   buttons), wait for the answer, and get it back as service response data,
 - **actions** — buttons you (or a guest) tap in WhatsApp that fire a
@@ -79,7 +80,8 @@ action:
 
 `pingwa.ask` sends a question and can wait for the answer (supports service
 response data). Fields: `text` (required), `buttons` (optional, up to 3
-labels), `timeout` (optional, seconds).
+labels), `timeout` (optional, seconds), `to` (optional: `me`, `team` or
+member names, see below).
 
 ```yaml
 action:
@@ -103,6 +105,55 @@ Button ids are positional: `b0` is the first button in your `buttons` list,
 
 When nobody answers within the timeout the service returns
 `{"answered": false}` instead of failing.
+
+## Send to your household
+
+On a pingwa **Team** plan, one Home Assistant can send to everyone in your
+pingwa team, not only to your own phone. Invite people from the pingwa panel
+([pingwa.dev/app](https://pingwa.dev/app)). The people you invite need only
+WhatsApp: no Home Assistant login and no pingwa app.
+
+Home Assistant can stay LAN-only. It only makes outbound HTTPS calls to pingwa:
+no port forwarding, no Nabu Casa, no public URL.
+
+There are three ways to choose who gets a message:
+
+- **`notify.pingwa_team`** always sends to the team: you plus every active
+  member.
+
+  ```yaml
+  action:
+    - service: notify.send_message
+      target:
+        entity_id: notify.pingwa_team
+      data:
+        message: "Water leak under the sink."
+  ```
+
+- **`notify.pingwa`** sends to your own phone, unless you change it under
+  **Settings → Devices & Services → pingwa → Configure → Who notify.pingwa
+  sends to**. Type `me`, `team`, or member names separated by commas (for
+  example `me, Member B`).
+- **`pingwa.ask`** takes a `to` field per call: `me` (default), `team`, or a
+  list of member names or ids (up to 25).
+
+  ```yaml
+  action:
+    - service: pingwa.ask
+      data:
+        text: "Front door is unlocked. Lock it?"
+        buttons: ["Lock it", "Leave it"]
+        to: team
+      response_variable: answer
+  ```
+
+  The first person who answers decides. A team question also returns
+  `group_id`, `recipients` and `skipped`.
+
+A member who sent `stop` on WhatsApp is skipped: Home Assistant logs a warning
+that names who was skipped and why. When nobody in the list can get the
+message, nothing is sent or counted: `notify` logs a warning and `pingwa.ask`
+returns `{"answered": false, "delivered": false, "skipped": [...]}`.
 
 ## The `pingwa_reply` event
 

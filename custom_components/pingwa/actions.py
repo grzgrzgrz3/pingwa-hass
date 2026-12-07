@@ -36,6 +36,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
+from .client import pingwa_headers
 from .const import (
     ACTION_MAX_AGE,
     ACTION_TRIGGERED,
@@ -417,7 +418,7 @@ class PingwaActionListener:
 
     @property
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._api_key}"}
+        return pingwa_headers(self._api_key)
 
 
 class PingwaActionEventsError(Exception):

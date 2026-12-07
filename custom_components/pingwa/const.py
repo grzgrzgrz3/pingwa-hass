@@ -108,3 +108,13 @@ SERVICE_REMOVE_GUEST = "remove_guest"
 
 # Default /v1/ask wait when the caller does not pass a timeout (seconds).
 DEFAULT_ASK_TIMEOUT = 300
+
+# Who a send goes to (`to` of POST /v1/notify and /v1/ask): "me" (the server
+# default: this number's own phone), "team" (it plus every active member of
+# the team) or a list of member ids / names / "me" (at most TO_MAX).
+ATTR_TO = "to"
+TO_ME = "me"
+TO_TEAM = "team"
+TO_MAX = 25
+# Options key: who notify.pingwa sends to ("team" or a list; absent = "me").
+CONF_NOTIFY_TO = "notify_to"
