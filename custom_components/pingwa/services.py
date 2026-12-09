@@ -19,7 +19,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .action_services import async_register_action_services
-from .api_errors import response_error_message
+from .api_errors import error_message, response_body
 from .const import (
     ATTR_BUTTONS,
     ATTR_TEXT,
@@ -94,15 +94,20 @@ def async_register_services(hass: HomeAssistant) -> None:
             ) as resp:
                 if resp.status == 408:
                     # No answer within the timeout: a valid outcome.
+                    runtime.monthly_limit.sent(hass)
                     if call.return_response:
                         return {"answered": False}
                     return None
                 if resp.status == 200:
+                    runtime.monthly_limit.sent(hass)
                     body = await resp.json()
                     if call.return_response:
                         return body if isinstance(body, dict) else {"result": body}
                     return None
-                message = await response_error_message(resp)
+                body = await response_body(resp)
+                if resp.status == 402:
+                    runtime.monthly_limit.refused(hass, body)
+                message = error_message(body)
                 raise HomeAssistantError(
                     f"pingwa ask failed with status {resp.status}"
                     + (f": {message}" if message else "")

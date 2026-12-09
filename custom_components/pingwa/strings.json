@@ -75,6 +75,11 @@
     }
   },
   "entity": {
+    "button": {
+      "upgrade": {
+        "name": "Upgrade"
+      }
+    },
     "sensor": {
       "phone": {
         "name": "Phone"
@@ -255,6 +260,18 @@
     "clock_skew": {
       "title": "Home Assistant clock is off by {skew} s; pingwa action taps are refused",
       "description": "A pingwa action delivery was correctly signed but its time (set by pingwa's clock) is {skew} s away from Home Assistant's clock, more than the 300 s pingwa allows against replays. Every tap on a pingwa action is refused until the clocks agree.\n\nFix the time of the machine Home Assistant runs on: turn on network time sync (NTP) for the host or virtual machine, and check the time zone under Settings → System → General. This message goes away by itself at the next tap that arrives on time."
+    },
+    "monthly_limit": {
+      "title": "pingwa monthly limit reached",
+      "description": "pingwa refuses sends from this number until the 1st of next month (UTC): it has used its monthly messages. The cheapest way to keep sending now: {offer}.\n\nLearn more opens the payment page on Stripe; no pingwa login is needed. Nothing is bought until you pay there. This message goes away by itself at the next send that goes through, or when Home Assistant sees the new plan or pack."
+    },
+    "monthly_limit_panel": {
+      "title": "pingwa monthly limit reached",
+      "description": "pingwa refuses sends from this number until the 1st of next month (UTC): it has used its monthly messages. The cheapest way to keep sending now: {offer}.\n\nLearn more opens the pingwa panel: sign in there to buy it. Nothing is bought until you pay. This message goes away by itself at the next send that goes through, or when Home Assistant sees the new plan or pack."
+    },
+    "monthly_limit_no_offer": {
+      "title": "pingwa monthly limit reached",
+      "description": "pingwa refuses sends from this number until the 1st of next month (UTC): it has used its monthly messages.\n\nLearn more opens the pingwa panel, which shows your plan and usage. This message goes away by itself at the next send that goes through."
     }
   }
 }

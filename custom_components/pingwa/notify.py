@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api_errors import response_error_message
+from .api_errors import error_message, response_body
 from .const import ATTR_TEXT
 from .coordinator import pingwa_device_info
 
@@ -63,8 +63,10 @@ class PingwaNotifyEntity(NotifyEntity):
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
                 if resp.status == 202:
+                    runtime.monthly_limit.sent(self.hass)
                     return
-                api_message = await response_error_message(resp)
+                body = await response_body(resp)
+                api_message = error_message(body)
                 if resp.status == 401:
                     _LOGGER.error(
                         "pingwa notify: API key rejected (401) — reconfigure"
@@ -77,6 +79,8 @@ class PingwaNotifyEntity(NotifyEntity):
                         resp.status,
                         api_message or "no detail",
                     )
+                    if resp.status == 402:
+                        runtime.monthly_limit.refused(self.hass, body)
                     return
                 raise HomeAssistantError(
                     f"pingwa notify failed with status {resp.status}"

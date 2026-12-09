@@ -71,3 +71,15 @@ def test_every_repair_issue_has_a_title_and_description() -> None:
     assert used <= set(issues), used - set(issues)
     for key in used:
         assert issues[key]["title"] and issues[key]["description"]
+
+
+def test_monthly_limit_issues_and_upgrade_button_have_strings() -> None:
+    strings = _strings()
+    issues = strings["issues"]
+    for key in ("monthly_limit", "monthly_limit_panel"):
+        assert "{offer}" in issues[key]["description"], key
+    assert "{" not in issues["monthly_limit_no_offer"]["description"]
+    for key in ("monthly_limit", "monthly_limit_panel", "monthly_limit_no_offer"):
+        assert issues[key]["title"] == "pingwa monthly limit reached"
+        assert "http" not in issues[key]["description"], key
+    assert strings["entity"]["button"]["upgrade"]["name"] == "Upgrade"

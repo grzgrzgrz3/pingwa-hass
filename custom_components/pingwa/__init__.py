@@ -50,11 +50,13 @@ from .const import (
 from .coordinator import PingwaCoordinator
 from .ids import is_valid_id, path_id
 from .inbox import PingwaInboxPoller
+from .monthly_limit import MonthlyLimit
 from .services import async_register_services, async_remove_services
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
+    Platform.BUTTON,
     Platform.NOTIFY,
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
@@ -68,6 +70,8 @@ class PingwaRuntimeData:
     api_base: str
     api_key: str
     coordinator: PingwaCoordinator
+    # The repair issue raised when a send hits the monthly limit.
+    monthly_limit: MonthlyLimit
     # Only set in poll transport; None for the webhook transport.
     poller: PingwaInboxPoller | None = None
     # Run ids already fired as pingwa_action (both delivery paths share it).
@@ -93,7 +97,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> bo
         api_base=entry.data[CONF_API_BASE],
         api_key=entry.data[CONF_API_KEY],
         coordinator=coordinator,
+        monthly_limit=MonthlyLimit(entry, coordinator),
         clock=ClockSkew(entry.entry_id),
+    )
+    entry.async_on_unload(
+        coordinator.async_add_listener(
+            entry.runtime_data.monthly_limit.async_coordinator_updated
+        )
     )
 
     transport = entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT)
@@ -225,6 +235,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: PingwaConfigEntry) -> b
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
     async_remove_services(hass)
+
+    monthly_limit = getattr(entry.runtime_data, "monthly_limit", None)
+    if monthly_limit is not None:
+        monthly_limit.clear(hass)
 
     listener = getattr(entry.runtime_data, "action_listener", None)
     if listener is not None:
