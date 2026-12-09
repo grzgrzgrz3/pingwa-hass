@@ -306,6 +306,30 @@ the `manage` scope and must belong to the account's main number. Keys from "Sign
 full access. If a key lacks the scope, the service says how to replace it
 (**Reconfigure → Change the pingwa API key**).
 
+## When you hit the monthly limit
+
+Past your number's monthly messages, pingwa refuses sends until the 1st of next
+month (UTC). `notify.pingwa` logs a warning and `pingwa.ask` fails, as before.
+The integration then also shows two things:
+
+- **A repair issue**, "pingwa monthly limit reached" (**Settings → System →
+  Repairs**). It names the cheapest way to keep sending (a prepaid pack or a
+  higher plan, with its price). **Learn more** opens pingwa's payment page for
+  it on Stripe, with no pingwa login. On an older pingwa server without such a
+  link, it opens the pingwa panel. The issue goes away at the next send that goes
+  through, when the plan changes or pack messages appear (the status is read
+  every 10 minutes), or when the integration unloads.
+- **An Upgrade button** on the pingwa device. A button cannot open a browser
+  on your phone or computer: Home Assistant runs the press on the server. So a
+  press creates a notification (the bell in the sidebar) that lists the offers,
+  cheapest first, each with a **Pay** link, plus a link to the pingwa panel. A
+  second press replaces it. The button is unavailable when pingwa offers
+  nothing to buy with a link (a top plan, billing off, an older server).
+
+Payment happens on Stripe. Nothing is bought automatically: the integration
+only shows links. The links are payment links for your number, so the
+diagnostics download redacts them.
+
 ## Known limitations
 
 - **Guests are not open on pingwa yet.** Until they are, `pingwa.create_guest`

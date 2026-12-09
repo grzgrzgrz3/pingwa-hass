@@ -22,6 +22,16 @@ async def async_get_config_entry_diagnostics(
     """Return diagnostics for a pingwa config entry."""
     coordinator = getattr(entry.runtime_data, "coordinator", None)
     me = coordinator.data if coordinator is not None else None
+    billing = me.get("billing") if isinstance(me, dict) else None
+    if isinstance(billing, dict) and "options" in billing:
+        # A buy link pays for the number with no login.
+        me = {
+            **me,
+            "billing": {
+                **billing,
+                "options": async_redact_data(billing.get("options"), {"url"}),
+            },
+        }
     return async_redact_data(
         {"entry_data": dict(entry.data), "me": me},
         TO_REDACT,

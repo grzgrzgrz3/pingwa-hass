@@ -41,10 +41,14 @@ def error_message(body: Any) -> str | None:
     return fields.get("message") or fields.get("error") or None
 
 
-async def response_error_message(resp: aiohttp.ClientResponse) -> str | None:
-    """error_message of a response's JSON body (None when it is not JSON)."""
+async def response_body(resp: aiohttp.ClientResponse) -> Any:
+    """A response's JSON body (None when it is not JSON)."""
     try:
-        body = await resp.json(content_type=None)
+        return await resp.json(content_type=None)
     except (aiohttp.ClientError, ValueError):
         return None
-    return error_message(body)
+
+
+async def response_error_message(resp: aiohttp.ClientResponse) -> str | None:
+    """error_message of a response's JSON body (None when it is not JSON)."""
+    return error_message(await response_body(resp))
