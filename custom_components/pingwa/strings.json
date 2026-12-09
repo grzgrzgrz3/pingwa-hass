@@ -130,7 +130,7 @@
         },
         "confirm": {
           "name": "Confirm",
-          "description": "Ask \"Run <label>? Yes / Cancel\" before running it."
+          "description": "Ask \"Run (the label)? Yes / Cancel\" before running it."
         },
         "reply_ok": {
           "name": "Reply",
@@ -183,7 +183,7 @@
       "message": "Home Assistant has no external URL, so pingwa cannot reach this Home Assistant's webhook. Set one under Settings → System → Network (or enable Home Assistant Cloud), or switch the integration to polling (Settings → Devices & Services → pingwa → Reconfigure → Use polling) and create the action again: it is then delivered by polling, with no public URL needed."
     },
     "missing_scope": {
-      "message": "pingwa refused this API key: {message} This needs a key with the '{scope}' scope (or a full-access key) of the account's main number. Create one in the pingwa panel (pingwa.dev/app), then paste it under Settings → Devices & Services → pingwa → Reconfigure → Change the pingwa API key."
+      "message": "pingwa refused this API key: {message} This needs a key with the {scope} scope (or a full-access key) of the account's main number. Create one in the pingwa panel (pingwa.dev/app), then paste it under Settings → Devices & Services → pingwa → Reconfigure → Change the pingwa API key."
     },
     "invalid_auth": {
       "message": "pingwa rejected the API key. Paste a valid one under Settings → Devices & Services → pingwa → Reconfigure → Change the pingwa API key."
@@ -226,7 +226,7 @@
       },
       "remove_action": {
         "title": "Forget an action",
-        "description": "Its deliveries to this webhook are refused from now on. The action itself stays on pingwa: delete it there (DELETE /v1/actions/<id>) if you no longer need it.",
+        "description": "Its deliveries to this webhook are refused from now on. The action itself stays on pingwa: delete it there (DELETE /v1/actions/ and its id) if you no longer need it.",
         "data": {
           "action_id": "Action"
         }
