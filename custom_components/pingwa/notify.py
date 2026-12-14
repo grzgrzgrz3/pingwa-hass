@@ -22,17 +22,20 @@ from typing import Any
 import aiohttp
 from homeassistant.components.notify import NotifyEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api_errors import error_fields, error_message, response_body
+from .api_errors import error_fields, refusal, response_body, translated_error
 from .client import pingwa_headers
 from .const import ATTR_TEXT, ATTR_TO, CONF_NOTIFY_TO, TO_TEAM
 from .coordinator import pingwa_device_info
 from .send import NO_DELIVERABLE, describe_skipped, normalize_to, skipped_of
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# One send at a time per entity: pingwa rate-limits a number.
+PARALLEL_UPDATES = 1
 
 
 async def async_setup_entry(
@@ -84,22 +87,11 @@ class _PingwaSendEntity(NotifyEntity):
                             describe_skipped(skipped),
                         )
                     return
-                api_message = error_message(body)
                 if resp.status == 401:
-                    _LOGGER.error(
-                        "pingwa notify: API key rejected (401) — reconfigure"
-                        " the integration"
-                    )
-                    return
-                if resp.status in (402, 429):
-                    _LOGGER.warning(
-                        "pingwa notify: quota/rate limited (%s): %s",
-                        resp.status,
-                        api_message or "no detail",
-                    )
-                    if resp.status == 402:
-                        runtime.monthly_limit.refused(self.hass, body)
-                    return
+                    # The coordinator may not poll for minutes: ask now.
+                    self._entry.async_start_reauth(self.hass)
+                if resp.status == 402:
+                    runtime.monthly_limit.refused(self.hass, body)
                 detail = error_fields(body)
                 if resp.status == 409 and detail.get("error") == NO_DELIVERABLE:
                     _LOGGER.warning(
@@ -107,14 +99,12 @@ class _PingwaSendEntity(NotifyEntity):
                         describe_skipped(skipped_of(detail)) or "no detail",
                     )
                     return
-                raise HomeAssistantError(
-                    f"pingwa notify failed with status {resp.status}"
-                    + (f": {api_message}" if api_message else "")
-                )
+                # Nothing was sent: the automation must see it fail.
+                raise refusal(resp.status, body)
         except TimeoutError as err:
-            raise HomeAssistantError("pingwa notify timed out") from err
+            raise translated_error("cannot_connect", error="timed out") from err
         except aiohttp.ClientError as err:
-            raise HomeAssistantError(f"Could not reach pingwa: {err}") from err
+            raise translated_error("cannot_connect", error=type(err).__name__) from err
 
 
 class PingwaNotifyEntity(_PingwaSendEntity):

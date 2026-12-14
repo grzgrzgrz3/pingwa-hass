@@ -8,6 +8,8 @@ import aiohttp
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.pingwa.const import DOMAIN
+
 from .conftest import API_BASE, API_KEY, setup_entry
 
 NOTIFY_URL = f"{API_BASE}/v1/notify"
@@ -61,42 +63,46 @@ async def test_send_message_with_title(hass, config_entry, aioclient_mock) -> No
     assert body == {"text": "Alarm\ndoor open"}
 
 
-async def test_quota_warning_does_not_raise(
-    hass, config_entry, aioclient_mock, caplog
-) -> None:
-    """A 429 is logged as a warning, not raised."""
+async def test_rate_limit_raises(hass, config_entry, aioclient_mock) -> None:
+    """Nothing was sent: the automation must see the 429."""
     aioclient_mock.post(
         NOTIFY_URL,
         status=429,
-        json={"detail": {"error": "rate_limited", "message": "Monthly quota exceeded."}},
+        json={"detail": {"error": "rate_limited", "message": "Slow down."}},
     )
     await setup_entry(hass, config_entry)
 
-    await hass.services.async_call(
-        "notify",
-        "send_message",
-        {"entity_id": "notify.pingwa", "message": "hello"},
-        blocking=True,
+    with pytest.raises(HomeAssistantError) as err:
+        await _send(hass)
+    assert err.value.translation_key == "rate_limited"
+
+
+async def test_monthly_limit_raises(hass, config_entry, aioclient_mock) -> None:
+    aioclient_mock.post(
+        NOTIFY_URL,
+        status=402,
+        json={"detail": {"error": "quota_exceeded", "message": "Monthly quota exceeded."}},
     )
+    await setup_entry(hass, config_entry)
 
-    assert "Monthly quota exceeded." in caplog.text
+    with pytest.raises(HomeAssistantError) as err:
+        await _send(hass)
+    assert err.value.translation_key == "monthly_limit"
 
 
-async def test_auth_error_logged(
-    hass, config_entry, aioclient_mock, caplog
+async def test_rejected_key_raises_and_starts_reauth(
+    hass, config_entry, aioclient_mock
 ) -> None:
-    """A 401 is logged as an auth error, not raised."""
+    """A 401 raises and asks for a new key at once (not at the next poll)."""
     aioclient_mock.post(NOTIFY_URL, status=401, json={"detail": {"error": "invalid_key"}})
     await setup_entry(hass, config_entry)
 
-    await hass.services.async_call(
-        "notify",
-        "send_message",
-        {"entity_id": "notify.pingwa", "message": "hello"},
-        blocking=True,
-    )
+    with pytest.raises(HomeAssistantError) as err:
+        await _send(hass)
+    assert err.value.translation_key == "invalid_auth"
 
-    assert "API key rejected" in caplog.text
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [f["context"]["source"] for f in flows] == ["reauth"]
 
 
 async def _send(hass) -> None:

@@ -251,7 +251,10 @@ async def test_the_repair_issue_clears_once_the_target_is_updated(
     assert len(_issues(hass)) == 1
 
     aioclient_mock.clear_requests()
-    aioclient_mock.delete(f"{API_BASE}/v1/webhooks/{PINGWA_WEBHOOK_ID}", json={})
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={})
+    aioclient_mock.get(
+        f"{API_BASE}/v1/webhooks", json={"webhooks": [{"id": PINGWA_WEBHOOK_ID}]}
+    )
     aioclient_mock.patch(f"{ACTIONS_URL}/a1", json={"id": "a1"})
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()

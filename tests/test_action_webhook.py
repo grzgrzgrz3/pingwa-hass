@@ -260,7 +260,9 @@ async def test_clock_skew_warns_once_an_hour_and_raises_a_repair_issue(
     def skew_warnings() -> int:
         return sum(
             1 for r in caplog.records
-            if r.levelname == "WARNING" and "clock" in r.getMessage()
+            if r.levelname == "WARNING"
+            and r.name.startswith("custom_components.pingwa")
+            and "clock" in r.getMessage()
         )
 
     def issues() -> list:

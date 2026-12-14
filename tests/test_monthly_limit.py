@@ -9,7 +9,7 @@ clear it. A 402 ``plan_limit`` or a 429 is not the monthly limit.
 
 from __future__ import annotations
 
-import logging
+import contextlib
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -73,12 +73,14 @@ def _issue(hass, config_entry):
 
 
 async def _send(hass) -> None:
-    await hass.services.async_call(
-        "notify",
-        "send_message",
-        {"entity_id": "notify.pingwa", "message": "hello"},
-        blocking=True,
-    )
+    """notify.send_message; a refusal (402 / 429) raises, as nothing was sent."""
+    with contextlib.suppress(HomeAssistantError):
+        await hass.services.async_call(
+            "notify",
+            "send_message",
+            {"entity_id": "notify.pingwa", "message": "hello"},
+            blocking=True,
+        )
     await hass.async_block_till_done()
 
 
@@ -90,9 +92,8 @@ async def _refused(hass, config_entry, aioclient_mock, body, me=None) -> None:
 
 
 async def test_monthly_limit_raises_an_issue_with_the_cheapest_offer(
-    hass, config_entry, aioclient_mock, caplog
+    hass, config_entry, aioclient_mock
 ) -> None:
-    caplog.set_level(logging.WARNING)
     await _refused(hass, config_entry, aioclient_mock, _quota_body([PACK, PLAN]))
 
     issue = _issue(hass, config_entry)
@@ -105,7 +106,6 @@ async def test_monthly_limit_raises_an_issue_with_the_cheapest_offer(
     assert issue.translation_placeholders == {
         "offer": "a $5 pack (about 100 messages for your number)"
     }
-    assert "Monthly limit reached." in caplog.text
 
 
 async def test_monthly_limit_with_a_plan_first(

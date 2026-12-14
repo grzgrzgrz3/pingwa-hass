@@ -55,6 +55,10 @@ BINARY_SENSORS: tuple[PingwaBinarySensorDescription, ...] = (
 )
 
 
+# Coordinator entities: no per-entity update calls to limit.
+PARALLEL_UPDATES = 0
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry,  # PingwaConfigEntry; untyped to avoid a circular import

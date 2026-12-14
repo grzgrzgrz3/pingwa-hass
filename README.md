@@ -21,7 +21,7 @@ It also provides:
 
 ## Requirements
 
-- **Home Assistant 2024.12.0 or newer.**
+- **Home Assistant 2025.6.0 or newer.**
 
 **No public URL required.** The integration receives WhatsApp replies using one
 of two transports, picked automatically at setup:
@@ -36,13 +36,15 @@ of two transports, picked automatically at setup:
 
 You can switch transports any time via the integration's **Reconfigure** menu.
 
-## Install via HACS (custom repository)
+## Install via HACS
 
-1. In HACS, open the three-dot menu → **Custom repositories**.
-2. Add `https://github.com/grzgrzgrz3/pingwa-hass` with category
-   **Integration**.
-3. Search for **pingwa (WhatsApp)** in HACS and install it.
-4. Restart Home Assistant.
+1. In HACS, search for **pingwa (WhatsApp)** and install it.
+2. Restart Home Assistant.
+
+If HACS does not find it, add it as a custom repository first: in HACS, open
+the three-dot menu → **Custom repositories**, add
+`https://github.com/grzgrzgrz3/pingwa-hass` with category **Integration**,
+then search again.
 
 ## Setup
 
@@ -61,6 +63,15 @@ To force a particular transport, use **Settings → Devices & Services → pingw
 Reconfigure** and choose "Use a public webhook" or "Use polling".
 
 Only one pingwa account can be connected per Home Assistant instance.
+
+## When pingwa rejects the API key
+
+If you delete or rotate the key in the pingwa panel, Home Assistant asks you
+to authenticate pingwa again: look for the pingwa card at the top of
+**Settings → Devices & Services**. Open it and either paste a new key or sign
+in to pingwa again. Home Assistant
+refuses a key of a different pingwa account. Your transport, webhook and
+options stay as they are.
 
 ## Sending messages: the `notify.pingwa` entity
 
@@ -360,7 +371,9 @@ full access. If a key lacks the scope, the service says how to replace it
 ## When you hit the monthly limit
 
 Past your number's monthly messages, pingwa refuses sends until the 1st of next
-month (UTC). `notify.pingwa` logs a warning and `pingwa.ask` fails, as before.
+month (UTC). `notify.pingwa` and `pingwa.ask` then fail with that reason, so
+the automation knows nothing was sent (add `continue_on_error: true` to the
+step to go on anyway).
 The integration then also shows two things:
 
 - **A repair issue**, "pingwa monthly limit reached" (**Settings → System →

@@ -136,7 +136,9 @@ class PingwaInboxPoller:
 
             backoff = INBOX_INITIAL_BACKOFF
             for message in messages:
-                self._fire_reply(message)
+                # One odd item must not end the loop (and with it, replies).
+                if isinstance(message, dict):
+                    self._fire_reply(message)
             if cursor and cursor != self._cursor:
                 self._cursor = cursor
                 self._persist_cursor(cursor)
@@ -179,7 +181,9 @@ class PingwaInboxPoller:
             body = await resp.json()
         if not isinstance(body, dict):
             raise PingwaInboxError("GET /v1/inbox body was not an object")
-        messages = body.get("messages") or []
+        messages = body.get("messages")
+        if not isinstance(messages, list):
+            messages = []
         cursor = body.get("cursor")
         return messages, cursor, retry_after
 

@@ -28,7 +28,7 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError
@@ -36,7 +36,12 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
 from .actions import known_actions
-from .api_errors import error_fields, error_message
+from .api_errors import (
+    error_fields,
+    not_set_up_error,
+    refusal,
+    translated_error,
+)
 from .client import pingwa_headers
 from .const import (
     CONF_ACTIONS,
@@ -91,18 +96,13 @@ CREATE_GUEST_SCHEMA = vol.Schema(
 REMOVE_GUEST_SCHEMA = vol.Schema({vol.Required("guest_id"): cv.string})
 
 
-def _error(key: str, **placeholders: Any) -> HomeAssistantError:
-    return HomeAssistantError(
-        translation_domain=DOMAIN,
-        translation_key=key,
-        translation_placeholders={k: str(v) for k, v in placeholders.items()},
-    )
+_error = translated_error
 
 
 def _entry(hass: HomeAssistant) -> ConfigEntry:
     entries = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
-        raise _error("not_set_up")
+        raise not_set_up_error()
     return entries[0]
 
 
@@ -111,19 +111,6 @@ async def _json(resp: aiohttp.ClientResponse) -> Any:
         return await resp.json(content_type=None)
     except (aiohttp.ClientError, ValueError):
         return None
-
-
-def refusal(status: int, body: Any) -> HomeAssistantError:
-    """A readable HomeAssistantError for a pingwa error answer."""
-    fields = error_fields(body)
-    code = fields.get("error")
-    message = error_message(body) or "no details"
-    if status == 401:
-        return _error("invalid_auth")
-    if status == 403 and code in ("insufficient_scope", "root_key_required"):
-        scope = fields.get("required") if code == "insufficient_scope" else None
-        return _error("missing_scope", scope=scope or "manage", message=message)
-    return _error("api_error", status=status, message=message)
 
 
 def _guests_off(status: int, body: Any) -> bool:
@@ -251,7 +238,8 @@ async def _async_create_guest(
         raise _error("guests_unavailable")
     if status != 201:
         raise refusal(status, body)
-    guest = body.get("guest") if isinstance(body, dict) else None
+    body = body if isinstance(body, dict) else {}
+    guest = body.get("guest")
     guest = guest if isinstance(guest, dict) else {}
     # Never the invite code or the QR on its own: the link carries the invite.
     return {"guest_id": guest.get("id"), "link": body.get("link"), "guest": guest}

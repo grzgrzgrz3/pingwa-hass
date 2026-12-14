@@ -12,6 +12,9 @@ from __future__ import annotations
 from typing import Any
 
 import aiohttp
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+
+from .const import DOMAIN
 
 
 def error_fields(body: Any) -> dict[str, Any]:
@@ -52,3 +55,34 @@ async def response_body(resp: aiohttp.ClientResponse) -> Any:
 async def response_error_message(resp: aiohttp.ClientResponse) -> str | None:
     """error_message of a response's JSON body (None when it is not JSON)."""
     return error_message(await response_body(resp))
+
+
+def translated_error(key: str, **placeholders: Any) -> HomeAssistantError:
+    """A HomeAssistantError with the text of exceptions.<key> in strings.json."""
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key=key,
+        translation_placeholders={k: str(v) for k, v in placeholders.items()},
+    )
+
+
+def not_set_up_error() -> ServiceValidationError:
+    """The caller asked for pingwa while no pingwa entry is loaded."""
+    return ServiceValidationError(translation_domain=DOMAIN, translation_key="not_set_up")
+
+
+def refusal(status: int, body: Any) -> HomeAssistantError:
+    """A readable HomeAssistantError for a pingwa error answer."""
+    fields = error_fields(body)
+    code = fields.get("error")
+    message = error_message(body) or "no details"
+    if status == 401:
+        return translated_error("invalid_auth")
+    if status == 402:
+        return translated_error("monthly_limit", message=message)
+    if status == 429:
+        return translated_error("rate_limited", message=message)
+    if status == 403 and code in ("insufficient_scope", "root_key_required"):
+        scope = fields.get("required") if code == "insufficient_scope" else None
+        return translated_error("missing_scope", scope=scope or "manage", message=message)
+    return translated_error("api_error", status=status, message=message)

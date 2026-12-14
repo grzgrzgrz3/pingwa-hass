@@ -15,7 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import pingwa_headers
@@ -34,6 +34,7 @@ def pingwa_device_info(entry: ConfigEntry) -> DeviceInfo:
         name="pingwa",
         manufacturer="pingwa",
         model="WhatsApp account",
+        entry_type=DeviceEntryType.SERVICE,
         configuration_url="https://pingwa.dev",
     )
 
@@ -46,6 +47,7 @@ class PingwaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=DOMAIN,
             update_interval=UPDATE_INTERVAL,
         )

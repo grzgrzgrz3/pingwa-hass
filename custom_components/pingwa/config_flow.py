@@ -26,7 +26,9 @@ import voluptuous as vol
 from homeassistant.components import webhook
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlowResult,
     OptionsFlow,
 )
@@ -77,8 +79,18 @@ from .send import parse_to_text, to_text
 _LOGGER = logging.getLogger(__name__)
 
 STEP_CONFIRM_SCHEMA = vol.Schema({})
-STEP_APIKEY_SCHEMA = vol.Schema({vol.Required(CONF_API_KEY): str})
+STEP_APIKEY_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_API_KEY): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+        )
+    }
+)
 STEP_WEBHOOK_URL_SCHEMA = vol.Schema({vol.Required("base_url"): str})
+
+# Every pingwa call from the flow: a stalled server must not hang the form for
+# aiohttp's default 5 minutes.
+_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=15)
 
 class _PingwaPkceImplementation(
     config_entry_oauth2_flow.LocalOAuth2ImplementationWithPkce
@@ -261,11 +273,12 @@ class PingwaConfigFlow(
             )
 
         if not self._verify_task.done():
-            placeholders: dict[str, str] = {}
-            if self._wa_link:
-                placeholders["wa_link"] = self._wa_link
-            if self._verify_code:
-                placeholders["verify_code"] = self._verify_code
+            # Every placeholder the text uses, always: a missing one shows
+            # "Translation Error" in the form.
+            placeholders: dict[str, str] = {
+                "wa_link": self._wa_link or "",
+                "verify_code": self._verify_code or "",
+            }
             if self._qr_svg:
                 placeholders["qr_svg"] = self._qr_svg
             # Inline PNG data-URI renders directly in the config-flow markdown;
@@ -495,7 +508,7 @@ class PingwaConfigFlow(
                 )
             except WebhookRejected as err:
                 errors["base"] = "webhook_rejected"
-                reason = err.message
+                reason = err.message or "no reason given."
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
@@ -528,12 +541,15 @@ class PingwaConfigFlow(
                 }
                 # Leaving poll mode: the inbox cursor no longer applies.
                 data.pop(CONF_CURSOR, None)
-                return self.async_update_reload_and_abort(entry, data=data)
+                return self._update_entry_and_abort(entry, data=data)
 
         current_url = entry.data.get(CONF_WEBHOOK_URL) or "not set"
-        description_placeholders: dict[str, str] = {"current_url": current_url}
-        if reason:
-            description_placeholders["reason"] = reason
+        # Every placeholder the texts use, always: a missing one shows
+        # "Translation Error" in the form.
+        description_placeholders = {
+            "current_url": current_url,
+            "reason": reason or "",
+        }
 
         return self.async_show_form(
             step_id="reconfigure_webhook",
@@ -568,7 +584,7 @@ class PingwaConfigFlow(
             ):
                 data.pop(key, None)
             data[CONF_CURSOR] = dt_util.utcnow().isoformat()
-            return self.async_update_reload_and_abort(entry, data=data)
+            return self._update_entry_and_abort(entry, data=data)
 
         current = entry.data.get(CONF_TRANSPORT, TRANSPORT_WEBHOOK)
         return self.async_show_form(
@@ -638,11 +654,41 @@ class PingwaConfigFlow(
         if new_id is not None and entry.unique_id != LEGACY_UNIQUE_ID:
             await self.async_set_unique_id(new_id)
             self._abort_if_unique_id_mismatch(reason="wrong_account")
-        return self.async_update_reload_and_abort(
+        return self._update_entry_and_abort(
             entry,
             unique_id=new_id or entry.unique_id,
             data={**entry.data, CONF_API_KEY: api_key},
         )
+
+    def _update_entry_and_abort(
+        self, entry: ConfigEntry, **changes: Any
+    ) -> ConfigFlowResult:
+        """Update the entry and finish the flow; the entry reloads if it must.
+
+        A loaded entry reloads from its update listener when the key, the
+        transport or the webhook changed. An entry that is not loaded (its
+        setup failed, for example on the rejected key) has no listener, so it
+        is reloaded here. A reauth that keeps the key refreshes the status.
+        """
+        # Not self.async_update_and_abort: ConfigFlow lacks it in HA 2025.6.
+        self.hass.config_entries.async_update_entry(entry, **changes)
+        if entry.state is not ConfigEntryState.LOADED:
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        elif (
+            self.source == SOURCE_REAUTH
+            and entry.runtime_data.api_key == entry.data[CONF_API_KEY]
+        ):
+            # The same key works again (a passing 401): no reload follows, and
+            # the coordinator stopped polling at the 401. Wake it up.
+            self.hass.async_create_task(
+                entry.runtime_data.coordinator.async_request_refresh()
+            )
+        reason = (
+            "reconfigure_successful"
+            if self.source == SOURCE_RECONFIGURE
+            else "reauth_successful"
+        )
+        return self.async_abort(reason=reason)
 
     async def _delete_pingwa_webhook(
         self, api_base: str, api_key: str, pingwa_webhook_id: str
@@ -910,7 +956,9 @@ async def _create_registration(
     url = f"{api_base}/v1/registrations"
     body = {"key_name": DEFAULT_KEY_NAME}
     try:
-        async with session.post(url, headers=pingwa_headers(), json=body) as resp:
+        async with session.post(
+            url, headers=pingwa_headers(), json=body, timeout=_HTTP_TIMEOUT
+        ) as resp:
             if resp.status == 201:
                 return await resp.json()
             if resp.status == 429:
@@ -919,7 +967,8 @@ async def _create_registration(
                 "Unexpected status %s from POST /v1/registrations", resp.status
             )
             raise CannotConnect
-    except aiohttp.ClientError as err:
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        # ValueError: a 2xx body that is not JSON.
         raise CannotConnect from err
 
 
@@ -933,7 +982,7 @@ async def _poll_registration(
     url = f"{api_base}/v1/registrations/{path_id(reg_id)}"
     headers = {**pingwa_headers(), "X-Claim-Token": claim_token}
     try:
-        async with session.get(url, headers=headers) as resp:
+        async with session.get(url, headers=headers, timeout=_HTTP_TIMEOUT) as resp:
             if resp.status == 404:
                 raise _VerifyFailed("registration_expired")
             if resp.status == 403:
@@ -944,7 +993,8 @@ async def _poll_registration(
                 )
                 raise CannotConnect
             body = await resp.json()
-    except aiohttp.ClientError as err:
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        # ValueError: a 2xx body that is not JSON.
         raise CannotConnect from err
     if not isinstance(body, dict):
         return "pending", None
@@ -963,7 +1013,7 @@ async def _claim_registration(
     url = f"{api_base}/v1/registrations/{path_id(reg_id)}/claim"
     headers = {**pingwa_headers(), "X-Claim-Token": claim_token}
     try:
-        async with session.post(url, headers=headers) as resp:
+        async with session.post(url, headers=headers, timeout=_HTTP_TIMEOUT) as resp:
             if resp.status == 200:
                 body = await resp.json()
                 api_key = body.get("api_key") if isinstance(body, dict) else None
@@ -981,7 +1031,8 @@ async def _claim_registration(
                 "Unexpected status %s claiming registration", resp.status
             )
             raise CannotConnect
-    except aiohttp.ClientError as err:
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        # ValueError: a 2xx body that is not JSON.
         raise CannotConnect from err
 
 
@@ -992,14 +1043,15 @@ async def _validate_api_key(
     url = f"{api_base}/v1/me"
     headers = pingwa_headers(api_key)
     try:
-        async with session.get(url, headers=headers) as resp:
+        async with session.get(url, headers=headers, timeout=_HTTP_TIMEOUT) as resp:
             if resp.status == 401:
                 raise InvalidAuth
             if resp.status != 200:
                 _LOGGER.error("Unexpected status %s from GET /v1/me", resp.status)
                 raise CannotConnect
             return await resp.json()
-    except aiohttp.ClientError as err:
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        # ValueError: a 2xx body that is not JSON.
         raise CannotConnect from err
 
 
@@ -1010,7 +1062,9 @@ async def _register_webhook(
     endpoint = f"{api_base}/v1/webhooks"
     headers = pingwa_headers(api_key)
     try:
-        async with session.post(endpoint, headers=headers, json={"url": url}) as resp:
+        async with session.post(
+            endpoint, headers=headers, json={"url": url}, timeout=_HTTP_TIMEOUT
+        ) as resp:
             if resp.status == 201:
                 return await resp.json()
             if resp.status in (409, 422):
@@ -1020,7 +1074,8 @@ async def _register_webhook(
                 "Unexpected status %s registering pingwa webhook", resp.status
             )
             raise CannotConnect
-    except aiohttp.ClientError as err:
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        # ValueError: a 2xx body that is not JSON.
         raise CannotConnect from err
 
 

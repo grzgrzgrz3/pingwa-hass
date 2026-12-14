@@ -37,3 +37,20 @@ jobs:
         run: pip install -r requirements_test.txt
       - name: Run tests
         run: pytest -q
+
+  tests-minimum:
+    # The oldest Home Assistant that hacs.json and the README promise.
+    name: Tests (minimum Home Assistant)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install test dependencies
+        # pycares 5 breaks the aiodns that HA 2025.6 pins.
+        run: pip install "homeassistant==2025.6.3" pytest-homeassistant-custom-component "pycares<5"
+      - name: Check the minimum matches hacs.json
+        run: python -c "import json,sys; sys.exit(json.load(open('hacs.json'))['homeassistant'] != '2025.6.0')"
+      - name: Run tests
+        run: pytest -q

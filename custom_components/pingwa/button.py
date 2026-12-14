@@ -40,6 +40,10 @@ def _md(text: str) -> str:
     return _MARKDOWN.sub(r"\\\1", text)
 
 
+# A press only shows a notification: nothing to limit.
+PARALLEL_UPDATES = 0
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry,  # PingwaConfigEntry; untyped to avoid a circular import

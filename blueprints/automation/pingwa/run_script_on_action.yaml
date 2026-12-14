@@ -9,7 +9,7 @@ blueprint:
   domain: automation
   source_url: https://github.com/grzgrzgrz3/pingwa-hass/blob/main/blueprints/automation/pingwa/run_script_on_action.yaml
   homeassistant:
-    min_version: 2024.12.0
+    min_version: 2025.6.0
   input:
     action_id:
       name: Action id

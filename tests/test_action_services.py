@@ -537,18 +537,20 @@ async def test_remove_guest_with_a_scoped_key(hass, config_entry, aioclient_mock
         await _call(hass, SERVICE_REMOVE_GUEST, {"guest_id": "g_42"})
 
 
-async def test_services_are_removed_on_unload(
+async def test_services_stay_after_unload_and_say_not_set_up(
     hass, config_entry, aioclient_mock
 ) -> None:
-    aioclient_mock.delete(f"{API_BASE}/v1/webhooks/wh_1", json={"deleted": True})
-    await setup_entry(hass, config_entry)
-    for service in (SERVICE_CREATE_ACTION, SERVICE_CREATE_GUEST, SERVICE_REMOVE_GUEST):
-        assert hass.services.has_service(DOMAIN, service)
+    """Registered once in async_setup: unloaded, they raise "not set up"."""
+    from homeassistant.exceptions import ServiceValidationError
 
+    await setup_entry(hass, config_entry)
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 
     for service in (SERVICE_CREATE_ACTION, SERVICE_CREATE_GUEST, SERVICE_REMOVE_GUEST):
-        assert not hass.services.has_service(DOMAIN, service)
+        assert hass.services.has_service(DOMAIN, service)
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, SERVICE_CREATE_ACTION, {"label": "Garage door"})
+    assert err.value.translation_key == "not_set_up"
 
 
 @pytest.mark.parametrize(

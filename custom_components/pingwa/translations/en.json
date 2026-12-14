@@ -19,6 +19,9 @@
         "description": "Paste your pingwa API key (starts with `pw_`). Get one at pingwa.dev.",
         "data": {
           "api_key": "pingwa API key"
+        },
+        "data_description": {
+          "api_key": "A pingwa API key starts with `pw_`. Create one in the pingwa panel (pingwa.dev/app)."
         }
       },
       "reauth": {
@@ -34,6 +37,9 @@
         "description": "Rejected key: {current_key}. Paste a new pingwa API key (starts with `pw_`). Home Assistant checks the key before it saves it.",
         "data": {
           "api_key": "pingwa API key"
+        },
+        "data_description": {
+          "api_key": "A pingwa API key starts with `pw_`. Create one in the pingwa panel (pingwa.dev/app)."
         }
       },
       "reconfigure": {
@@ -47,9 +53,12 @@
       },
       "reconfigure_webhook": {
         "title": "Use a public webhook",
-        "description": "Current webhook URL: {current_url}. Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. A new webhook subscription is registered with pingwa and any old one is removed. {reason}",
+        "description": "Current webhook URL: {current_url}. Enter the public base URL of your Home Assistant (for example your Nabu Casa Cloud, reverse-proxy, or tunnel address), without a trailing path. A new webhook subscription is registered with pingwa and any old one is removed.",
         "data": {
           "base_url": "Public HTTPS URL"
+        },
+        "data_description": {
+          "base_url": "The address people use to open this Home Assistant from the internet, for example https://example.ui.nabu.casa. Only the scheme and host: the integration adds the webhook path."
         }
       },
       "reconfigure_poll": {
@@ -61,6 +70,9 @@
         "description": "Current key: {current_key}. Paste a new pingwa API key (starts with `pw_`). It is validated before being saved.",
         "data": {
           "api_key": "pingwa API key"
+        },
+        "data_description": {
+          "api_key": "A pingwa API key starts with `pw_`. Create one in the pingwa panel (pingwa.dev/app)."
         }
       }
     },
@@ -105,21 +117,21 @@
         "name": "Plan"
       },
       "messages_sent": {
-        "name": "Messages Sent"
+        "name": "Messages sent"
       },
       "api_keys": {
-        "name": "API Keys"
+        "name": "API keys"
       },
       "webhook_url": {
-        "name": "Webhook Host"
+        "name": "Webhook host"
       }
     },
     "binary_sensor": {
       "whatsapp_window": {
-        "name": "WhatsApp Window Open"
+        "name": "WhatsApp window open"
       },
       "account_active": {
-        "name": "Account Active"
+        "name": "Account active"
       }
     },
     "notify": {
@@ -233,6 +245,12 @@
     },
     "invalid_id": {
       "message": "{field} is not a pingwa id: an id has only letters, digits, '-' and '_' (at most 64). Copy it from the response of the service that created it."
+    },
+    "monthly_limit": {
+      "message": "pingwa did not send it: this number has used its monthly messages. {message}"
+    },
+    "rate_limited": {
+      "message": "pingwa did not send it: too many messages in a short time. Wait a moment and try again. {message}"
     }
   },
   "options": {
@@ -254,6 +272,11 @@
           "action_id": "Action id",
           "secret": "Action secret (whsec_…)",
           "label": "Label (optional)"
+        },
+        "data_description": {
+          "action_id": "The id pingwa returned when the action was created.",
+          "secret": "The whsec_… secret pingwa returned with the action. pingwa shows it only once.",
+          "label": "A name for the action in this list. Leave it empty to use the id."
         }
       },
       "remove_action": {
@@ -261,6 +284,9 @@
         "description": "Its deliveries to this webhook are refused from now on. The action itself stays on pingwa: delete it there (DELETE /v1/actions/ and its id) if you no longer need it.",
         "data": {
           "action_id": "Action"
+        },
+        "data_description": {
+          "action_id": "The stored action to forget. Its taps are then refused here; the action stays on pingwa."
         }
       },
       "listen": {
@@ -268,6 +294,9 @@
         "description": "On: Home Assistant long-polls pingwa for taps of actions that have no target_url, so no public URL is needed, fires pingwa_action and answers each tap. pingwa hands each tap to one listener only, so do not run `pingwa listen` for the same number at the same time. The API key needs the 'actions:listen' or 'manage' scope (or full access).",
         "data": {
           "listen_actions": "Receive actions by polling"
+        },
+        "data_description": {
+          "listen_actions": "Fetch action taps from pingwa by polling. Use it when pingwa cannot reach this Home Assistant's webhook."
         }
       },
       "recipients": {
@@ -275,6 +304,9 @@
         "description": "Type me (only your own phone, the default), team (you plus every active member of your pingwa team) or member names or ids separated by commas, for example: me, Member B. Members need only WhatsApp. notify.pingwa_team always sends to the team, whatever you set here. pingwa checks the names at each send: an unknown name makes the send fail with pingwa's message.",
         "data": {
           "notify_to": "Send to"
+        },
+        "data_description": {
+          "notify_to": "me, team, or member names separated by commas. Empty sends only to you."
         }
       }
     },

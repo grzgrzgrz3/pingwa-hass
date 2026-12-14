@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntryState
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -63,22 +64,21 @@ async def test_setup_registers_service_and_entity(
     assert hass.states.get("notify.pingwa") is not None
 
 
-async def test_unload(hass, config_entry, aioclient_mock) -> None:
-    """Unload unregisters the webhook, removes the service, DELETEs remotely."""
-    aioclient_mock.delete(DELETE_URL, json={"deleted": True})
+def _deletes(aioclient_mock) -> list:
+    return [c for c in aioclient_mock.mock_calls if c[0].upper() == "DELETE"]
+
+
+async def test_unload_is_local_only(hass, config_entry, aioclient_mock) -> None:
+    """Unload frees the HA webhook; the pingwa subscription and services stay."""
     await setup_entry(hass, config_entry)
 
     assert await hass.config_entries.async_unload(config_entry.entry_id)
     await hass.async_block_till_done()
 
     assert config_entry.state is ConfigEntryState.NOT_LOADED
-    assert not hass.services.has_service(DOMAIN, SERVICE_ASK)
-
-    delete_calls = [
-        call for call in aioclient_mock.mock_calls if call[0].upper() == "DELETE"
-    ]
-    assert len(delete_calls) == 1
-    assert str(delete_calls[0][1]) == DELETE_URL
+    assert not _deletes(aioclient_mock)
+    # Services stay registered and say "not set up" (Bronze action-setup).
+    assert hass.services.has_service(DOMAIN, SERVICE_ASK)
 
     # The HA webhook id is free again: re-registering does not raise, which
     # proves async_unregister ran.
@@ -89,19 +89,60 @@ async def test_unload(hass, config_entry, aioclient_mock) -> None:
     webhook.async_unregister(hass, WEBHOOK_ID)
 
 
-async def test_unload_survives_delete_failure(
+async def test_reload_keeps_the_pingwa_webhook(
     hass, config_entry, aioclient_mock
 ) -> None:
-    """A failing remote DELETE does not block unload (best-effort)."""
+    """A reload (reauth, reconfigure, the Reload button) must not cut replies."""
+    await setup_entry(hass, config_entry)
+
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert not _deletes(aioclient_mock)
+
+
+async def test_ask_without_a_loaded_entry_says_not_set_up(
+    hass, config_entry, aioclient_mock
+) -> None:
+    from homeassistant.exceptions import ServiceValidationError
+
+    await setup_entry(hass, config_entry)
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            DOMAIN, SERVICE_ASK, {"text": "hi"}, blocking=True
+        )
+    assert err.value.translation_key == "not_set_up"
+
+
+async def test_remove_deletes_the_pingwa_webhook(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """Deleting the entry deletes its pingwa webhook subscription."""
+    aioclient_mock.delete(DELETE_URL, json={"deleted": True})
+    await setup_entry(hass, config_entry)
+
+    assert await hass.config_entries.async_remove(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert [str(c[1]) for c in _deletes(aioclient_mock)] == [DELETE_URL]
+
+
+async def test_remove_survives_delete_failure(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A failing remote DELETE does not block removal (best effort)."""
     import aiohttp
 
     aioclient_mock.delete(DELETE_URL, exc=aiohttp.ClientError("offline"))
     await setup_entry(hass, config_entry)
 
-    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert await hass.config_entries.async_remove(config_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert config_entry.state is ConfigEntryState.NOT_LOADED
+    assert hass.config_entries.async_get_entry(config_entry.entry_id) is None
 
 
 # --- poll transport --------------------------------------------------------
@@ -146,7 +187,6 @@ async def test_poll_unload_cancels_poller_no_remote_delete(
     await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.NOT_LOADED
-    assert not hass.services.has_service(DOMAIN, SERVICE_ASK)
     assert poller._task is None
 
     # Poll mode has no pingwa webhook subscription, so no DELETE is issued.
@@ -173,7 +213,7 @@ async def test_legacy_entry_without_transport_uses_webhook(
         webhook.async_register(hass, DOMAIN, "probe", WEBHOOK_ID, _dummy_handler)
 
 
-async def test_unload_never_deletes_a_path_that_is_not_a_webhook_id(
+async def test_remove_never_deletes_a_path_that_is_not_a_webhook_id(
     hass, config_entry, aioclient_mock
 ) -> None:
     """The stored pingwa webhook id goes into the DELETE path: a value that is
@@ -183,8 +223,8 @@ async def test_unload_never_deletes_a_path_that_is_not_a_webhook_id(
         data={**config_entry.data, "pingwa_webhook_id": "../keys/k1"},
     )
     await setup_entry(hass, entry)
-    before = len(aioclient_mock.mock_calls)
+    await hass.async_block_till_done()
 
-    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert await hass.config_entries.async_remove(entry.entry_id)
 
-    assert len(aioclient_mock.mock_calls) == before
+    assert not [c for c in aioclient_mock.mock_calls if c[0].upper() == "DELETE"]

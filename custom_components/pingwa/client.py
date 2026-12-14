@@ -5,20 +5,16 @@ apart from hand-written Home Assistant REST calls (which send HA's default
 aiohttp User-Agent). The HomeAssistant token stays in it: servers that only
 know the home-assistant rule still classify the traffic as Home Assistant.
 
-The version has one source of truth: manifest.json, read once at import.
+VERSION is a constant, not read from manifest.json, so importing this module
+does no file I/O; tests/test_user_agent.py keeps the two equal.
 """
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import aiohttp
 from homeassistant.const import __version__ as HA_VERSION
 
-VERSION: str = json.loads(
-    (Path(__file__).parent / "manifest.json").read_text(encoding="utf-8")
-)["version"]
+VERSION = "0.7.2"
 
 USER_AGENT = f"pingwa-hass/{VERSION} HomeAssistant/{HA_VERSION} aiohttp/{aiohttp.__version__}"
 

@@ -29,6 +29,14 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     return
 
 
+@pytest.fixture(autouse=True)
+def pingwa_still_has_the_webhook(aioclient_mock) -> None:
+    """Setup checks that pingwa still has the reply webhook: by default it does."""
+    aioclient_mock.get(
+        f"{API_BASE}/v1/webhooks", json={"webhooks": [{"id": PINGWA_WEBHOOK_ID}]}
+    )
+
+
 @pytest.fixture
 def config_entry() -> MockConfigEntry:
     """Return a mock pingwa config entry."""

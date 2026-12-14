@@ -63,6 +63,6 @@ async def test_webhook_delete_sends_the_user_agent(
     aioclient_mock.delete(url, status=200)
     await setup_entry(hass, config_entry)
 
-    await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.config_entries.async_remove(config_entry.entry_id)
 
     assert UA.match(_ua_of(aioclient_mock, url))

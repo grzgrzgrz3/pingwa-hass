@@ -14,12 +14,17 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .action_services import async_register_action_services
-from .api_errors import error_fields, error_message, response_body
+from .api_errors import (
+    error_fields,
+    not_set_up_error,
+    refusal,
+    response_body,
+    translated_error,
+)
 from .client import pingwa_headers
 from .const import (
     ATTR_BUTTONS,
@@ -29,19 +34,9 @@ from .const import (
     DEFAULT_ASK_TIMEOUT,
     DOMAIN,
     SERVICE_ASK,
-    SERVICE_CREATE_ACTION,
-    SERVICE_CREATE_GUEST,
-    SERVICE_REMOVE_GUEST,
     TO_MAX,
 )
 from .send import NO_DELIVERABLE, describe_skipped, normalize_to, skipped_of
-
-_SERVICES = (
-    SERVICE_ASK,
-    SERVICE_CREATE_ACTION,
-    SERVICE_CREATE_GUEST,
-    SERVICE_REMOVE_GUEST,
-)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,7 +63,11 @@ ASK_SCHEMA = vol.Schema(
 
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
-    """Register the pingwa services (idempotent)."""
+    """Register the pingwa services once, at integration setup (idempotent).
+
+    They stay registered while the entry is unloaded and then raise a clear
+    "pingwa is not set up" error instead of "action not found".
+    """
     async_register_action_services(hass)
     if hass.services.has_service(DOMAIN, SERVICE_ASK):
         return
@@ -77,7 +76,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         """Send a question to WhatsApp and (optionally) wait for the answer."""
         entries = hass.config_entries.async_loaded_entries(DOMAIN)
         if not entries:
-            raise HomeAssistantError("pingwa is not set up")
+            raise not_set_up_error()
         runtime = entries[0].runtime_data
 
         payload: dict[str, Any] = {ATTR_TEXT: call.data[ATTR_TEXT]}
@@ -133,15 +132,13 @@ def async_register_services(hass: HomeAssistant) -> None:
                     return None
                 if resp.status == 402:
                     runtime.monthly_limit.refused(hass, body)
-                message = error_message(body)
-                raise HomeAssistantError(
-                    f"pingwa ask failed with status {resp.status}"
-                    + (f": {message}" if message else "")
-                )
+                if resp.status == 401:
+                    entries[0].async_start_reauth(hass)
+                raise refusal(resp.status, body)
         except TimeoutError as err:
-            raise HomeAssistantError("pingwa ask timed out") from err
+            raise translated_error("cannot_connect", error="timed out") from err
         except aiohttp.ClientError as err:
-            raise HomeAssistantError(f"Could not reach pingwa: {err}") from err
+            raise translated_error("cannot_connect", error=type(err).__name__) from err
 
     hass.services.async_register(
         DOMAIN,
@@ -151,9 +148,3 @@ def async_register_services(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
-
-@callback
-def async_remove_services(hass: HomeAssistant) -> None:
-    """Remove every pingwa service (the entry is unloading)."""
-    for service in _SERVICES:
-        hass.services.async_remove(DOMAIN, service)

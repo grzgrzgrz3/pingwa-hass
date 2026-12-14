@@ -164,7 +164,9 @@ def match_action_secret(
             secret.encode("utf-8"), raw_body, sha256
         ).hexdigest()
         # Check every secret (no early exit) so timing does not tell which matched.
-        if hmac.compare_digest(signature, expected):
+        if hmac.compare_digest(
+            signature.encode(errors="surrogateescape"), expected.encode()
+        ):
             match = action_id
     return match
 
