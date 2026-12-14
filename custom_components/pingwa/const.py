@@ -118,3 +118,7 @@ TO_TEAM = "team"
 TO_MAX = 25
 # Options key: who notify.pingwa sends to ("team" or a list; absent = "me").
 CONF_NOTIFY_TO = "notify_to"
+
+# unique_id of entries made before GET /v1/me returned account_id. Such an
+# entry takes its account id at the first successful /v1/me poll.
+LEGACY_UNIQUE_ID = "pingwa_account"

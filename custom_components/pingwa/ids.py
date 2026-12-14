@@ -25,3 +25,13 @@ def path_id(value: object) -> str:
         raise ValueError(f"not a pingwa id: {value!r}")
     assert isinstance(value, str)
     return quote(value, safe="")
+
+
+def account_id(me: object) -> str | None:
+    """The pingwa account id in a GET /v1/me body, or None.
+
+    The config entry's unique_id. A pingwa server without the field, or a
+    malformed value, gives None.
+    """
+    value = me.get("account_id") if isinstance(me, dict) else None
+    return value if is_valid_id(value) else None

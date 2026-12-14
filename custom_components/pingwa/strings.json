@@ -87,7 +87,8 @@
       "oauth_error": "Sign-in returned an unexpected response. Start again to retry.",
       "authorize_url_timeout": "Timed out building the sign-in link. Start again to retry.",
       "oauth_implementation_unavailable": "The pingwa sign-in provider is not available. Restart Home Assistant and try again.",
-      "reauth_successful": "The new pingwa API key works. pingwa is connected again."
+      "reauth_successful": "The new pingwa API key works. pingwa is connected again.",
+      "wrong_account": "That key belongs to a different pingwa account. Use a key of the account this entry is set up for, or remove the entry and add the other account."
     }
   },
   "entity": {

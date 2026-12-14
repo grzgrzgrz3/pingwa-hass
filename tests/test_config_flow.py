@@ -118,6 +118,7 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
             "user_id": "u_1",
         },
     )
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"account_id": "acct_reg"})
     aioclient_mock.post(
         f"{API_BASE}/v1/webhooks",
         status=201,
@@ -162,6 +163,8 @@ async def test_register_happy_path(hass, aioclient_mock) -> None:
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    # The entry is keyed by the pingwa account of the claimed key.
+    assert result["result"].unique_id == "acct_reg"
     data = result["data"]
     assert data[CONF_API_KEY] == "pw_claimed"
     assert data[CONF_API_BASE] == API_BASE
@@ -263,7 +266,8 @@ async def test_register_expired_during_verify(hass, aioclient_mock) -> None:
 async def test_apikey_happy_path(hass, aioclient_mock) -> None:
     """Paste-key fallback: valid key -> webhook -> entry."""
     aioclient_mock.get(
-        f"{API_BASE}/v1/me", json={"phone": "+48***123", "plan": "free"}
+        f"{API_BASE}/v1/me",
+        json={"account_id": "acct_key", "phone": "+48***123", "plan": "free"},
     )
     aioclient_mock.post(
         f"{API_BASE}/v1/webhooks",
@@ -290,6 +294,10 @@ async def test_apikey_happy_path(hass, aioclient_mock) -> None:
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "acct_key"
+    # finish reuses the /v1/me body of the key check: one call, not two.
+    me_calls = [c for c in aioclient_mock.mock_calls if str(c[1]).endswith("/v1/me")]
+    assert len(me_calls) == 1
     data = result["data"]
     assert data[CONF_API_KEY] == "pw_valid"
     assert data[CONF_TRANSPORT] == TRANSPORT_WEBHOOK
@@ -535,6 +543,7 @@ async def test_oauth_happy_path_creates_entry(
             "scope": "send inbox",
         },
     )
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"account_id": "acct_oauth"})
     aioclient_mock.post(
         f"{API_BASE}/v1/webhooks",
         status=201,
@@ -552,6 +561,7 @@ async def test_oauth_happy_path_creates_entry(
         result = await hass.config_entries.flow.async_configure(result["flow_id"])
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "acct_oauth"
     data = result["data"]
     assert data[CONF_API_KEY] == "pw_oauth_key"
     assert data[CONF_API_BASE] == API_BASE
@@ -1080,6 +1090,7 @@ async def test_reauth_sign_in_updates_entry(
             "scope": "send inbox",
         },
     )
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"account_id": "acct_1"})
 
     result = await config_entry.start_reauth_flow(hass)
     result = await hass.config_entries.flow.async_configure(
@@ -1101,9 +1112,176 @@ async def test_reauth_sign_in_updates_entry(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert config_entry.data[CONF_API_KEY] == "pw_oauth_key"
+    # An entry from before account_id takes the account of the new key.
+    assert config_entry.unique_id == "acct_1"
     assert config_entry.data[CONF_PINGWA_WEBHOOK_ID] == PINGWA_WEBHOOK_ID
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert not any(
         str(url) == f"{API_BASE}/v1/webhooks"
         for _m, url, _b, _h in aioclient_mock.mock_calls
     )
+
+
+# --- account check ---------------------------------------------------------
+
+
+def _entry_of(config_entry, unique_id: str):
+    """The fixture entry, keyed by a pingwa account id."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title=config_entry.title,
+        unique_id=unique_id,
+        data=dict(config_entry.data),
+    )
+
+
+async def _reauth_with_key(hass, entry, api_key: str):
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reauth_confirm"}
+    )
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_API_KEY: api_key}
+        )
+        await hass.async_block_till_done()
+    return result
+
+
+async def test_reauth_refuses_a_key_of_another_account(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A valid key of a different pingwa account aborts and keeps the old key."""
+    entry = _entry_of(config_entry, "acct_1")
+    entry.add_to_hass(hass)
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"account_id": "acct_2"})
+
+    result = await _reauth_with_key(hass, entry, "pw_other")
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    assert entry.data[CONF_API_KEY] == API_KEY
+    assert entry.unique_id == "acct_1"
+
+
+async def test_reauth_accepts_a_key_of_the_same_account(
+    hass, config_entry, aioclient_mock
+) -> None:
+    entry = _entry_of(config_entry, "acct_1")
+    entry.add_to_hass(hass)
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"account_id": "acct_1"})
+
+    result = await _reauth_with_key(hass, entry, "pw_rotated")
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_API_KEY] == "pw_rotated"
+
+
+async def test_reauth_without_account_id_from_pingwa_skips_the_check(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A pingwa server without account_id cannot be checked: the key is taken."""
+    entry = _entry_of(config_entry, "acct_1")
+    entry.add_to_hass(hass)
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
+
+    result = await _reauth_with_key(hass, entry, "pw_rotated")
+
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_API_KEY] == "pw_rotated"
+    assert entry.unique_id == "acct_1"
+
+
+async def test_reauth_legacy_entry_takes_the_account_of_the_key(
+    hass, config_entry, aioclient_mock
+) -> None:
+    config_entry.add_to_hass(hass)
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"account_id": "acct_9"})
+
+    result = await _reauth_with_key(hass, config_entry, "pw_rotated")
+
+    assert result["reason"] == "reauth_successful"
+    assert config_entry.unique_id == "acct_9"
+
+
+async def test_reauth_sign_in_to_another_account_aborts(
+    hass,
+    config_entry,
+    hass_client_no_auth,
+    aioclient_mock,
+    current_request_with_host,
+) -> None:
+    hass.config.external_url = EXTERNAL_URL
+    hass.config.internal_url = None
+    await async_setup_component(hass, "auth", {})
+    entry = _entry_of(config_entry, "acct_1")
+    entry.add_to_hass(hass)
+    aioclient_mock.post(
+        TOKEN_URL,
+        json={"access_token": "pw_other", "token_type": "Bearer", "expires_in": 60},
+    )
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"account_id": "acct_2"})
+
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "oauth"}
+    )
+    state = config_entry_oauth2_flow._encode_jwt(
+        hass, {"flow_id": result["flow_id"], "redirect_uri": OAUTH_REDIRECT}
+    )
+    client = await hass_client_no_auth()
+    resp = await client.get(f"/auth/external/callback?code=abcd&state={state}")
+    assert resp.status == 200
+    result = await hass.config_entries.flow.async_configure(result["flow_id"])
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    assert entry.data[CONF_API_KEY] == API_KEY
+
+
+async def test_reconfigure_key_refuses_a_key_of_another_account(
+    hass, config_entry, aioclient_mock
+) -> None:
+    entry = _entry_of(config_entry, "acct_1")
+    entry.add_to_hass(hass)
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"account_id": "acct_2"})
+
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_key"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "pw_other"}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    assert entry.data[CONF_API_KEY] == API_KEY
+
+
+async def test_new_entry_keeps_legacy_id_when_me_is_unreachable(
+    hass, hass_client_no_auth, aioclient_mock, current_request_with_host
+) -> None:
+    """The account id is best effort at setup: the coordinator sets it later."""
+    hass.config.external_url = EXTERNAL_URL
+    hass.config.internal_url = None
+    aioclient_mock.post(
+        TOKEN_URL,
+        json={"access_token": "pw_oauth_key", "token_type": "Bearer", "expires_in": 60},
+    )
+    aioclient_mock.get(f"{API_BASE}/v1/me", exc=aiohttp.ClientError())
+    aioclient_mock.post(
+        f"{API_BASE}/v1/webhooks",
+        status=201,
+        json={"id": "wh_oauth", "secret": "whsec_oauth"},
+    )
+
+    result = await _drive_oauth_to_callback(hass, hass_client_no_auth, query="code=abcd")
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "pingwa_account"

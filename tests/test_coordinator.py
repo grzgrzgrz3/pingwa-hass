@@ -83,3 +83,39 @@ async def test_update_timeout_raises_update_failed(
     coordinator = PingwaCoordinator(hass, config_entry)
     with pytest.raises(UpdateFailed):
         await coordinator._async_update_data()
+
+
+async def test_update_gives_a_legacy_entry_its_account_id(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """An entry made before pingwa returned account_id takes it at the first poll."""
+    aioclient_mock.get(ME_URL, json={**ME_PAYLOAD, "account_id": "acct_1"})
+    config_entry.add_to_hass(hass)
+
+    await PingwaCoordinator(hass, config_entry).async_refresh()
+
+    assert config_entry.unique_id == "acct_1"
+
+
+async def test_update_never_changes_a_known_account_id(
+    hass, config_entry, aioclient_mock
+) -> None:
+    aioclient_mock.get(ME_URL, json={**ME_PAYLOAD, "account_id": "acct_2"})
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(config_entry, unique_id="acct_1")
+
+    await PingwaCoordinator(hass, config_entry).async_refresh()
+
+    assert config_entry.unique_id == "acct_1"
+
+
+@pytest.mark.parametrize("value", [None, "", "../x", 42])
+async def test_update_ignores_a_missing_or_malformed_account_id(
+    hass, config_entry, aioclient_mock, value
+) -> None:
+    aioclient_mock.get(ME_URL, json={**ME_PAYLOAD, "account_id": value})
+    config_entry.add_to_hass(hass)
+
+    await PingwaCoordinator(hass, config_entry).async_refresh()
+
+    assert config_entry.unique_id == "pingwa_account"

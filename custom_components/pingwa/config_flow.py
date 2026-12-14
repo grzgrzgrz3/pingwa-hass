@@ -63,6 +63,7 @@ from .const import (
     DEFAULT_API_BASE,
     DEFAULT_KEY_NAME,
     DOMAIN,
+    LEGACY_UNIQUE_ID,
     OAUTH_CLIENT_ID,
     POLL_INTERVAL,
     TOKEN_URL,
@@ -70,7 +71,7 @@ from .const import (
     TRANSPORT_WEBHOOK,
     VERIFY_TIMEOUT,
 )
-from .ids import is_valid_id, path_id
+from .ids import account_id, is_valid_id, path_id
 from .send import parse_to_text, to_text
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,10 +79,6 @@ _LOGGER = logging.getLogger(__name__)
 STEP_CONFIRM_SCHEMA = vol.Schema({})
 STEP_APIKEY_SCHEMA = vol.Schema({vol.Required(CONF_API_KEY): str})
 STEP_WEBHOOK_URL_SCHEMA = vol.Schema({vol.Required("base_url"): str})
-
-# Fixed unique id: the integration is single-instance.
-UNIQUE_ID = "pingwa_account"
-
 
 class _PingwaPkceImplementation(
     config_entry_oauth2_flow.LocalOAuth2ImplementationWithPkce
@@ -149,12 +146,16 @@ class PingwaConfigFlow(
         self._webhook_id: str | None = None
         # Full public URL registered with pingwa, stored in entry.data.
         self._webhook_url: str | None = None
+        # GET /v1/me body for the new key, when a step already fetched it.
+        self._me: dict[str, Any] | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Offer the two onboarding paths: register by phone or paste a key."""
-        await self.async_set_unique_id(UNIQUE_ID)
+        # manifest single_config_entry keeps it to one entry; finish swaps in
+        # the pingwa account id once a key is known.
+        await self.async_set_unique_id(LEGACY_UNIQUE_ID)
         self._abort_if_unique_id_configured()
 
         return self.async_show_menu(
@@ -199,9 +200,16 @@ class PingwaConfigFlow(
             # Signing in again only replaces the rejected key; the transport
             # and webhook set up for the entry stay as they are.
             entry = self._get_reauth_entry()
-            return self.async_update_reload_and_abort(
-                entry, data={**entry.data, CONF_API_KEY: api_key}
-            )
+            session = async_get_clientsession(self.hass)
+            try:
+                me = await _validate_api_key(
+                    session, entry.data[CONF_API_BASE], api_key
+                )
+            except InvalidAuth:
+                return self.async_abort(reason="oauth_unauthorized")
+            except CannotConnect:
+                return self.async_abort(reason="cannot_connect")
+            return await self._replace_key(entry, api_key, me)
         self._api_key = api_key
         self._api_base = DEFAULT_API_BASE
         return await self.async_step_finish()
@@ -355,7 +363,7 @@ class PingwaConfigFlow(
             api_key = user_input[CONF_API_KEY].strip()
             session = async_get_clientsession(self.hass)
             try:
-                await _validate_api_key(session, self._api_base, api_key)
+                self._me = await _validate_api_key(session, self._api_base, api_key)
             except InvalidAuth:
                 errors["base"] = "invalid_auth"
             except CannotConnect:
@@ -381,6 +389,7 @@ class PingwaConfigFlow(
         onboarding never blocks on the user finding one.
         """
         assert self._api_key is not None
+        await self._set_account_unique_id()
         self._webhook_id = webhook.async_generate_id()
 
         try:
@@ -431,7 +440,7 @@ class PingwaConfigFlow(
             api_key = user_input[CONF_API_KEY].strip()
             session = async_get_clientsession(self.hass)
             try:
-                await _validate_api_key(
+                me = await _validate_api_key(
                     session, entry.data[CONF_API_BASE], api_key
                 )
             except InvalidAuth:
@@ -439,10 +448,7 @@ class PingwaConfigFlow(
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data={**entry.data, CONF_API_KEY: api_key},
-                )
+                return await self._replace_key(entry, api_key, me)
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -582,7 +588,7 @@ class PingwaConfigFlow(
             api_key = user_input[CONF_API_KEY].strip()
             session = async_get_clientsession(self.hass)
             try:
-                await _validate_api_key(
+                me = await _validate_api_key(
                     session, entry.data[CONF_API_BASE], api_key
                 )
             except InvalidAuth:
@@ -590,10 +596,7 @@ class PingwaConfigFlow(
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data={**entry.data, CONF_API_KEY: api_key},
-                )
+                return await self._replace_key(entry, api_key, me)
 
         return self.async_show_form(
             step_id="reconfigure_key",
@@ -602,6 +605,43 @@ class PingwaConfigFlow(
             description_placeholders={
                 "current_key": _mask_key(entry.data.get(CONF_API_KEY))
             },
+        )
+
+    async def _set_account_unique_id(self) -> None:
+        """Make the new entry's unique_id the pingwa account id of its key.
+
+        Best effort: when pingwa cannot be reached, or is a server without
+        account_id, the entry keeps LEGACY_UNIQUE_ID and the coordinator sets
+        the account id at its first successful poll.
+        """
+        assert self._api_key is not None
+        me = self._me
+        if me is None:
+            session = async_get_clientsession(self.hass)
+            try:
+                me = await _validate_api_key(session, self._api_base, self._api_key)
+            except (InvalidAuth, CannotConnect):
+                return
+        if (new_id := account_id(me)) is not None:
+            await self.async_set_unique_id(new_id, raise_on_progress=False)
+            self._abort_if_unique_id_configured()
+
+    async def _replace_key(
+        self, entry: ConfigEntry, api_key: str, me: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Store a new API key, but only for the pingwa account of the entry.
+
+        An entry made before pingwa returned account_id has no account to
+        compare with: it takes the account id of the new key.
+        """
+        new_id = account_id(me)
+        if new_id is not None and entry.unique_id != LEGACY_UNIQUE_ID:
+            await self.async_set_unique_id(new_id)
+            self._abort_if_unique_id_mismatch(reason="wrong_account")
+        return self.async_update_reload_and_abort(
+            entry,
+            unique_id=new_id or entry.unique_id,
+            data={**entry.data, CONF_API_KEY: api_key},
         )
 
     async def _delete_pingwa_webhook(

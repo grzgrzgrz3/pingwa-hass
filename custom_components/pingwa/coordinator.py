@@ -19,7 +19,8 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import pingwa_headers
-from .const import CONF_API_BASE, CONF_API_KEY, DOMAIN
+from .const import CONF_API_BASE, CONF_API_KEY, DOMAIN, LEGACY_UNIQUE_ID
+from .ids import account_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ class PingwaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=DOMAIN,
             update_interval=UPDATE_INTERVAL,
         )
+        self._entry = entry
         self._api_base: str = entry.data[CONF_API_BASE]
         self._api_key: str = entry.data[CONF_API_KEY]
 
@@ -68,6 +70,19 @@ class PingwaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     raise UpdateFailed(
                         f"pingwa /v1/me returned status {resp.status}"
                     )
-                return await resp.json()
+                data = await resp.json()
         except (aiohttp.ClientError, TimeoutError) as err:
             raise UpdateFailed(f"Could not reach pingwa: {err}") from err
+        self._adopt_account_id(data)
+        return data
+
+    def _adopt_account_id(self, me: Any) -> None:
+        """Give an entry made before pingwa returned account_id its account id.
+
+        Reauth compares the account behind a new key with this unique_id, so it
+        can refuse a key for a different pingwa account.
+        """
+        new_id = account_id(me)
+        if new_id is None or self._entry.unique_id != LEGACY_UNIQUE_ID:
+            return
+        self.hass.config_entries.async_update_entry(self._entry, unique_id=new_id)
