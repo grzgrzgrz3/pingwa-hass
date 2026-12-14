@@ -972,3 +972,138 @@ def _find_headers(aioclient_mock, method: str, url: str) -> dict:
     for _body, headers in _iter_calls(aioclient_mock, method, url):
         return headers
     raise AssertionError(f"no {method} call to {url}")
+
+
+# --- reauth ----------------------------------------------------------------
+
+
+async def test_reauth_offers_key_and_sign_in(hass, config_entry) -> None:
+    """A rejected key opens a reauth menu: paste a key or sign in again."""
+    config_entry.add_to_hass(hass)
+
+    result = await config_entry.start_reauth_flow(hass)
+
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "reauth"
+    assert set(result["menu_options"]) == {"reauth_confirm", "oauth"}
+
+
+async def test_reauth_new_key_updates_entry(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A valid new key replaces the rejected one; the rest of the entry stays."""
+    config_entry.add_to_hass(hass)
+    aioclient_mock.get(f"{API_BASE}/v1/me", json={"phone": "+48***123"})
+
+    result = await config_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reauth_confirm"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert result["description_placeholders"]["current_key"] == "pw_…_key"
+
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_API_KEY: " pw_rotated "}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert config_entry.data[CONF_API_KEY] == "pw_rotated"
+    assert config_entry.data[CONF_WEBHOOK_ID] == WEBHOOK_ID
+    assert config_entry.data[CONF_PINGWA_WEBHOOK_ID] == PINGWA_WEBHOOK_ID
+    assert config_entry.data[CONF_WEBHOOK_SECRET] == WEBHOOK_SECRET
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+async def test_reauth_rejected_key_shows_error(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A key pingwa also rejects re-shows the form and keeps the entry."""
+    config_entry.add_to_hass(hass)
+    aioclient_mock.get(f"{API_BASE}/v1/me", status=401)
+
+    result = await config_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reauth_confirm"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "pw_bad"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert config_entry.data[CONF_API_KEY] == API_KEY
+
+
+async def test_reauth_cannot_connect_shows_error(
+    hass, config_entry, aioclient_mock
+) -> None:
+    """A network failure re-shows the form with cannot_connect."""
+    config_entry.add_to_hass(hass)
+    aioclient_mock.get(f"{API_BASE}/v1/me", exc=aiohttp.ClientError())
+
+    result = await config_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reauth_confirm"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "pw_new"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert config_entry.data[CONF_API_KEY] == API_KEY
+
+
+async def test_reauth_sign_in_updates_entry(
+    hass,
+    config_entry,
+    hass_client_no_auth,
+    aioclient_mock,
+    current_request_with_host,
+) -> None:
+    """Signing in again stores the new token as the key, no new entry or webhook."""
+    hass.config.external_url = EXTERNAL_URL
+    hass.config.internal_url = None
+    await async_setup_component(hass, "auth", {})
+    config_entry.add_to_hass(hass)
+    aioclient_mock.post(
+        TOKEN_URL,
+        json={
+            "access_token": "pw_oauth_key",
+            "token_type": "Bearer",
+            "expires_in": 3153600000,
+            "scope": "send inbox",
+        },
+    )
+
+    result = await config_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "oauth"}
+    )
+    assert result["type"] is FlowResultType.EXTERNAL_STEP
+
+    state = config_entry_oauth2_flow._encode_jwt(
+        hass, {"flow_id": result["flow_id"], "redirect_uri": OAUTH_REDIRECT}
+    )
+    client = await hass_client_no_auth()
+    resp = await client.get(f"/auth/external/callback?code=abcd&state={state}")
+    assert resp.status == 200
+
+    with patch("custom_components.pingwa.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert config_entry.data[CONF_API_KEY] == "pw_oauth_key"
+    assert config_entry.data[CONF_PINGWA_WEBHOOK_ID] == PINGWA_WEBHOOK_ID
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    assert not any(
+        str(url) == f"{API_BASE}/v1/webhooks"
+        for _m, url, _b, _h in aioclient_mock.mock_calls
+    )

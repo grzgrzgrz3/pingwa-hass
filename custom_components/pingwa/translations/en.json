@@ -21,6 +21,21 @@
           "api_key": "pingwa API key"
         }
       },
+      "reauth": {
+        "title": "pingwa rejected the API key",
+        "description": "pingwa no longer accepts the stored API key. Paste a new key, or sign in to pingwa again to get a new key.",
+        "menu_options": {
+          "reauth_confirm": "Paste a new pingwa API key",
+          "oauth": "Sign in to pingwa again"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Enter a new pingwa API key",
+        "description": "Rejected key: {current_key}. Paste a new pingwa API key (starts with `pw_`). Home Assistant checks the key before it saves it.",
+        "data": {
+          "api_key": "pingwa API key"
+        }
+      },
       "reconfigure": {
         "title": "Reconfigure pingwa",
         "description": "What would you like to change?",
@@ -71,7 +86,8 @@
       "oauth_unauthorized": "pingwa rejected the sign-in. Start again to retry.",
       "oauth_error": "Sign-in returned an unexpected response. Start again to retry.",
       "authorize_url_timeout": "Timed out building the sign-in link. Start again to retry.",
-      "oauth_implementation_unavailable": "The pingwa sign-in provider is not available. Restart Home Assistant and try again."
+      "oauth_implementation_unavailable": "The pingwa sign-in provider is not available. Restart Home Assistant and try again.",
+      "reauth_successful": "The new pingwa API key works. pingwa is connected again."
     }
   },
   "entity": {

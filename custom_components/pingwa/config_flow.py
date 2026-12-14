@@ -17,13 +17,19 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
 import voluptuous as vol
 from homeassistant.components import webhook
-from homeassistant.config_entries import ConfigEntry, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    ConfigEntry,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.core import callback
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -189,6 +195,13 @@ class PingwaConfigFlow(
         api_key = data["token"].get("access_token")
         if not api_key:
             return self.async_abort(reason="oauth_error")
+        if self.source == SOURCE_REAUTH:
+            # Signing in again only replaces the rejected key; the transport
+            # and webhook set up for the entry stay as they are.
+            entry = self._get_reauth_entry()
+            return self.async_update_reload_and_abort(
+                entry, data={**entry.data, CONF_API_KEY: api_key}
+            )
         self._api_key = api_key
         self._api_base = DEFAULT_API_BASE
         return await self.async_step_finish()
@@ -393,6 +406,52 @@ class PingwaConfigFlow(
 
         self._webhook_url = url
         return self._create_entry_from_webhook(registration)
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """pingwa rejected the stored API key: offer a new key or a new sign-in.
+
+        Users who onboarded by sign-in or by registration never saw a key, so
+        the menu also offers the OAuth sign-in, which mints a fresh one.
+        """
+        return self.async_show_menu(
+            step_id="reauth",
+            menu_options=["reauth_confirm", "oauth"],
+        )
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a new API key, validate it, then update the entry."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            api_key = user_input[CONF_API_KEY].strip()
+            session = async_get_clientsession(self.hass)
+            try:
+                await _validate_api_key(
+                    session, entry.data[CONF_API_BASE], api_key
+                )
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data={**entry.data, CONF_API_KEY: api_key},
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=STEP_APIKEY_SCHEMA,
+            errors=errors,
+            description_placeholders={
+                "current_key": _mask_key(entry.data.get(CONF_API_KEY))
+            },
+        )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
