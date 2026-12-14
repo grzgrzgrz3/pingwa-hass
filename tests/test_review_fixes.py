@@ -397,3 +397,9 @@ async def test_an_undecodable_signature_is_refused_without_a_traceback(
 
     assert resp.status == 401
     assert "Error processing webhook" not in caplog.text
+
+
+def test_strings_hold_no_urls() -> None:
+    """hassfest refuses URLs in strings.json: use description placeholders."""
+    text = (COMPONENT / "strings.json").read_text()
+    assert "http://" not in text and "https://" not in text

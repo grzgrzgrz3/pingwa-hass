@@ -58,7 +58,7 @@
           "base_url": "Public HTTPS URL"
         },
         "data_description": {
-          "base_url": "The address people use to open this Home Assistant from the internet, for example https://example.ui.nabu.casa. Only the scheme and host: the integration adds the webhook path."
+          "base_url": "The address people use to open this Home Assistant from the internet, for example your Home Assistant Cloud address. Only the scheme and host: the integration adds the webhook path."
         }
       },
       "reconfigure_poll": {

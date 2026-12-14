@@ -14,7 +14,7 @@ from __future__ import annotations
 import aiohttp
 from homeassistant.const import __version__ as HA_VERSION
 
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 
 USER_AGENT = f"pingwa-hass/{VERSION} HomeAssistant/{HA_VERSION} aiohttp/{aiohttp.__version__}"
 
