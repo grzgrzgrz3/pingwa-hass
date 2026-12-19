@@ -38,6 +38,8 @@ You can switch transports any time via the integration's **Reconfigure** menu.
 
 ## Install via HACS
 
+[![Open your Home Assistant instance and open the pingwa repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=grzgrzgrz3&repository=pingwa-hass&category=integration)
+
 1. In HACS, search for **pingwa (WhatsApp)** and install it.
 2. Restart Home Assistant.
 
