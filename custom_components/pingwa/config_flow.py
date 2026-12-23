@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -33,21 +33,39 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.http import current_request
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.helpers.selector import (
+    BooleanSelector,
+    EntityFilterSelectorConfig,
+    EntitySelector,
+    EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
 from homeassistant.util import dt as dt_util
 
-from .api_errors import response_error_message
+from .action_services import (
+    DAYS_MAX,
+    LABEL_MAX,
+    MENU_ROWS,
+    NAME_MAX,
+    async_create_action,
+    async_create_guest,
+    async_list_actions,
+)
+from .api_errors import PingwaRefusal, response_error_message
 from .client import pingwa_headers
 from .const import (
     AUTHORIZE_URL,
@@ -762,9 +780,44 @@ class PingwaConfigFlow(
 ACTION_SECRET_PREFIX = "whsec_"
 
 
-class PingwaOptionsFlow(OptionsFlow):
-    """Options for pingwa: who notify.pingwa sends to, and actions.
+# How long a guest's access lasts unless the user changes it.
+GUEST_DAYS = 7
 
+# Form errors for the exceptions the calls raise (exceptions.<key>); any other
+# one is shown as "refused" with pingwa's own message.
+_FORM_ERRORS = {
+    "cannot_connect": "cannot_connect",
+    "guests_unavailable": "guests_unavailable",
+    "invalid_auth": "invalid_auth",
+    "missing_scope": "missing_scope",
+    # 402 on these routes is a plan limit, never the monthly messages.
+    "monthly_limit": "plan_limit",
+    "no_external_url": "no_external_url",
+    "rate_limited": "too_many_requests",
+}
+
+
+def _form_error(err: HomeAssistantError) -> tuple[str, dict[str, str]]:
+    """The form's error key for a failed call, and its placeholders."""
+    message = (err.translation_placeholders or {}).get("message") or ""
+    if isinstance(err, PingwaRefusal):
+        message = err.message
+        if err.code == "label_taken":
+            return "name_taken", {"message": message}
+        if err.code == "invalid_target_url":
+            return "url_refused", {"message": message}
+    if (key := _FORM_ERRORS.get(err.translation_key or "")) is not None:
+        return key, {"message": message}
+    if isinstance(err, PingwaRefusal):
+        message = f"{message} (status {err.status})"
+    return "refused", {"message": message or str(err)}
+
+
+class PingwaOptionsFlow(OptionsFlow):
+    """Options for pingwa: buttons, guests, and who notify.pingwa sends to.
+
+    * create_button: make an action and choose the script a tap on it runs;
+    * invite_guest: let another person tap chosen buttons for some days;
     * recipients: who notify.pingwa sends to (me, team or chosen members);
     * add_action: paste the id and secret of an action made outside HA (curl,
       the panel), so its signed deliveries to this webhook are verified;
@@ -772,13 +825,245 @@ class PingwaOptionsFlow(OptionsFlow):
     * listen: long-poll GET /v1/actions/events for actions without target_url.
     """
 
+    def __init__(self) -> None:
+        """Initialise per-flow state."""
+        # The create call of this flow: running, or done and successful.
+        self._create: asyncio.Task[dict[str, Any]] | None = None
+        # The buttons the guest form offers.
+        self._buttons: list[SelectOptionDict] = []
+        # What the last screen shows.
+        self._name = ""
+        self._action_id = ""
+        self._link = ""
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Pick what to change."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["recipients", "add_action", "remove_action", "listen"],
+            menu_options=[
+                "create_button",
+                "invite_guest",
+                "recipients",
+                "add_action",
+                "remove_action",
+                "listen",
+            ],
+        )
+
+    async def _create_once(
+        self, call: Coroutine[Any, Any, dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Run the flow's one create call; a second submit gets the same answer.
+
+        Home Assistant does not queue the submits of one form. The call runs in a
+        task of its own, so a closed dialog cannot stop it between pingwa's
+        answer and the save of the secret. A failed call can be tried again.
+        """
+        if self._create is None:
+            self._create = self.hass.async_create_task(call, "pingwa create")
+        else:
+            call.close()
+        task = self._create
+        try:
+            return await asyncio.shield(task)
+        except Exception:
+            if self._create is task:
+                self._create = None
+            raise
+
+    async def async_step_create_button(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Create an action and store the script its taps run."""
+        errors: dict[str, str] = {}
+        placeholders = {"message": ""}
+        if user_input is not None:
+            name = user_input["name"].strip()
+            script: str | None = user_input.get("script")
+            if not 1 <= len(name) <= LABEL_MAX:
+                errors["name"] = "invalid_button_name"
+            if script and (
+                not script.startswith("script.") or self.hass.states.get(script) is None
+            ):
+                errors["script"] = "script_missing"
+            if not errors:
+                try:
+                    created = await self._create_once(
+                        async_create_action(
+                            self.hass,
+                            self.config_entry,
+                            label=name,
+                            confirm=user_input["confirm"],
+                            script=script,
+                        )
+                    )
+                except HomeAssistantError as err:
+                    error, placeholders = _form_error(err)
+                    errors["name" if error == "name_taken" else "base"] = error
+                else:
+                    self._name = created["label"]
+                    self._action_id = created["action_id"]
+                    if script:
+                        return await self.async_step_button_created()
+                    return await self.async_step_button_created_no_script()
+
+        return self.async_show_form(
+            step_id="create_button",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required("name"): TextSelector(),
+                        vol.Required("confirm", default=True): BooleanSelector(),
+                        vol.Optional("script"): EntitySelector(
+                            EntitySelectorConfig(
+                                filter=EntityFilterSelectorConfig(domain="script")
+                            )
+                        ),
+                    }
+                ),
+                user_input,
+            ),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    def _finish(self) -> ConfigFlowResult:
+        """Close the dialog and change nothing.
+
+        async_create_entry replaces all options, so it gets the current ones:
+        they hold the secret that the create call has just stored.
+        """
+        return self.async_create_entry(data=dict(self.config_entry.options))
+
+    async def async_step_button_created(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Say how to use the new button."""
+        if user_input is not None:
+            return self._finish()
+        return self.async_show_form(
+            step_id="button_created",
+            data_schema=vol.Schema({}),
+            description_placeholders={"name": self._name},
+        )
+
+    async def async_step_button_created_no_script(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Say how to use the new button, which runs nothing by itself."""
+        if user_input is not None:
+            return self._finish()
+        return self.async_show_form(
+            step_id="button_created_no_script",
+            data_schema=vol.Schema({}),
+            description_placeholders={
+                "name": self._name,
+                "action_id": self._action_id,
+            },
+        )
+
+    async def async_step_invite_guest(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Invite a guest to some of the number's buttons."""
+        errors: dict[str, str] = {}
+        placeholders = {"message": ""}
+        if user_input is None:
+            try:
+                actions = await async_list_actions(self.hass, self.config_entry)
+            except HomeAssistantError as err:
+                reason, placeholders = _form_error(err)
+                return self.async_abort(
+                    reason=reason, description_placeholders=placeholders
+                )
+            self._buttons = [
+                SelectOptionDict(
+                    value=action["id"], label=str(action.get("label") or action["id"])
+                )
+                for action in actions
+                # Past the plan's limit a button neither shows nor runs.
+                if action.get("over_plan_limit") is not True
+            ]
+            if not self._buttons:
+                return await self.async_step_no_buttons()
+        else:
+            name = user_input["name"].strip()
+            days = user_input["days"]
+            if not 1 <= len(name) <= NAME_MAX:
+                errors["name"] = "invalid_guest_name"
+            if not 1 <= len(user_input["buttons"]) <= MENU_ROWS:
+                errors["buttons"] = "invalid_buttons"
+            if not 1 <= days <= DAYS_MAX or days != int(days):
+                errors["days"] = "invalid_days"
+            if not errors:
+                try:
+                    created = await self._create_once(
+                        async_create_guest(
+                            self.hass,
+                            self.config_entry,
+                            name=name,
+                            actions=user_input["buttons"],
+                            days=int(days),
+                        )
+                    )
+                except HomeAssistantError as err:
+                    errors["base"], placeholders = _form_error(err)
+                else:
+                    if not (link := created["link"]):
+                        # The guest exists: another submit would invite a second.
+                        return self.async_abort(reason="no_link")
+                    self._name = name
+                    self._link = link
+                    return await self.async_step_guest_invited()
+
+        return self.async_show_form(
+            step_id="invite_guest",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required("name"): TextSelector(),
+                        vol.Required("buttons"): SelectSelector(
+                            SelectSelectorConfig(
+                                options=self._buttons,
+                                multiple=True,
+                                mode=SelectSelectorMode.LIST,
+                            )
+                        ),
+                        vol.Required("days", default=GUEST_DAYS): NumberSelector(
+                            NumberSelectorConfig(mode=NumberSelectorMode.BOX, step=1)
+                        ),
+                    }
+                ),
+                user_input,
+            ),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def async_step_no_buttons(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """A guest needs a button: offer to create one."""
+        return self.async_show_menu(
+            step_id="no_buttons", menu_options=["create_button"]
+        )
+
+    async def async_step_guest_invited(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the invite link, which pingwa gives only once."""
+        if user_input is not None:
+            return self._finish()
+        return self.async_show_form(
+            step_id="guest_invited",
+            # A text field, not a link in the text: easy to copy, and the owner
+            # does not open (and use) the guest's invite by accident.
+            data_schema=vol.Schema(
+                {vol.Optional("link", default=self._link): TextSelector()}
+            ),
+            description_placeholders={"name": self._name},
         )
 
     def _actions(self) -> dict[str, dict[str, Any]]:
@@ -851,7 +1136,11 @@ class PingwaOptionsFlow(OptionsFlow):
                 errors["secret"] = "invalid_secret"
             else:
                 actions = self._actions()
-                actions[action_id] = {"label": label, "secret": secret}
+                info = {"label": label, "secret": secret}
+                # A new secret for a known button: it goes on running its script.
+                if script := (actions.get(action_id) or {}).get("script"):
+                    info["script"] = script
+                actions[action_id] = info
                 return self._save(**{CONF_ACTIONS: actions})
 
         return self.async_show_form(

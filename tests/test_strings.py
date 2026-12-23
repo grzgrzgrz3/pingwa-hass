@@ -62,6 +62,34 @@ def test_every_options_step_field_error_and_abort_has_a_string() -> None:
     assert aborts <= set(options["abort"])
 
 
+def test_every_failed_call_has_a_text_in_the_forms() -> None:
+    from custom_components.pingwa.config_flow import _FORM_ERRORS
+
+    options = _strings()["options"]
+    codes = {*_FORM_ERRORS.values(), "name_taken", "url_refused", "refused"}
+    assert codes <= set(options["error"])
+    # Listing the buttons: no form yet, so the dialog ends with the reason.
+    not_from_a_list = {
+        "guests_unavailable", "name_taken", "no_external_url", "url_refused"}
+    assert codes - not_from_a_list <= set(options["abort"])
+
+
+def test_every_field_of_the_forms_has_a_name() -> None:
+    steps = _strings()["options"]["step"]
+    for step, fields in (
+        ("create_button", {"name", "confirm", "script"}),
+        ("invite_guest", {"name", "buttons", "days"}),
+        ("guest_invited", {"link"}),
+    ):
+        assert set(steps[step]["data"]) == fields
+        assert set(steps[step]["data_description"]) == fields
+
+
+def test_the_forms_hold_no_url() -> None:
+    """hassfest refuses a URL inside a string."""
+    assert "://" not in json.dumps(_strings()["options"])
+
+
 def test_every_repair_issue_has_a_title_and_description() -> None:
     issues = _strings().get("issues") or {}
     used = set()

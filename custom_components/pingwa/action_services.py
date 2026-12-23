@@ -1,4 +1,8 @@
-"""Services for pingwa actions and guests.
+"""Services for pingwa actions and guests, and the calls behind them.
+
+The Configure forms (config_flow.py) make the same calls through
+:func:`async_create_action`, :func:`async_create_guest` and
+:func:`async_list_actions`.
 
 * ``pingwa.create_action``: ``POST /v1/actions`` pointed at this Home Assistant.
   Webhook transport: ``target_url`` is HA's external URL + the integration's own
@@ -65,13 +69,15 @@ _LOGGER = logging.getLogger(__name__)
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=15)
 
 # The server's limits (actions.LABEL_MAX, actions.MENU_ROWS, guests.NAME_MAX).
-_LABEL_MAX = 20
-_MENU_ROWS = 10
-_NAME_MAX = 64
+LABEL_MAX = 20
+MENU_ROWS = 10
+NAME_MAX = 64
+# The longest guest access that days can ask for.
+DAYS_MAX = 3650
 
 CREATE_ACTION_SCHEMA = vol.Schema(
     {
-        vol.Required("label"): vol.All(cv.string, vol.Length(min=1, max=_LABEL_MAX)),
+        vol.Required("label"): vol.All(cv.string, vol.Length(min=1, max=LABEL_MAX)),
         vol.Optional("confirm"): cv.boolean,
         vol.Optional("reply_ok"): cv.string,
     }
@@ -79,12 +85,12 @@ CREATE_ACTION_SCHEMA = vol.Schema(
 
 CREATE_GUEST_SCHEMA = vol.Schema(
     {
-        vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=_NAME_MAX)),
+        vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=NAME_MAX)),
         vol.Required("actions"): vol.All(
-            cv.ensure_list, [cv.string], vol.Length(min=1, max=_MENU_ROWS)
+            cv.ensure_list, [cv.string], vol.Length(min=1, max=MENU_ROWS)
         ),
         vol.Exclusive("days", "expiry"): vol.All(
-            vol.Coerce(int), vol.Range(min=1, max=3650)
+            vol.Coerce(int), vol.Range(min=1, max=DAYS_MAX)
         ),
         vol.Exclusive("expires_at", "expiry"): cv.datetime,
         # As POST /v1/guests takes it: {"days": [1..7], "from": "08:00",
@@ -165,17 +171,28 @@ def action_target_url(hass: HomeAssistant, entry: ConfigEntry) -> str:
     raise _error("no_external_url")
 
 
-async def _async_create_action(
-    hass: HomeAssistant, call: ServiceCall
-) -> ServiceResponse:
-    entry = _entry(hass)
+async def async_create_action(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    *,
+    label: str,
+    confirm: bool | None = None,
+    reply_ok: str | None = None,
+    script: str | None = None,
+) -> dict[str, Any]:
+    """Create an action on pingwa and store its secret (and script) at once.
+
+    confirm and reply_ok are sent only when given. pingwa shows the secret only
+    in this answer, so nothing may come between the answer and the entry update.
+    """
     pull = entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_POLL
-    payload: dict[str, Any] = {"label": call.data["label"]}
+    payload: dict[str, Any] = {"label": label}
     if not pull:
         payload["target_url"] = action_target_url(hass, entry)
-    for field in ("confirm", "reply_ok"):
-        if field in call.data:
-            payload[field] = call.data[field]
+    if confirm is not None:
+        payload["confirm"] = confirm
+    if reply_ok is not None:
+        payload["reply_ok"] = reply_ok
 
     status, body = await api_request(hass, entry, "POST", "/v1/actions", payload)
     if status != 201:
@@ -186,21 +203,20 @@ async def _async_create_action(
         _LOGGER.error("pingwa action create answer missing id/secret")
         raise _error("api_error", status=status, message="no id or secret")
 
-    label = body.get("label") or call.data["label"]
-    target_url = body.get("target_url", payload.get("target_url"))
+    label = body.get("label") or label
+    # created + target_url: this integration keeps the action pointed at a live
+    # delivery path (action_targets.py).
+    info: dict[str, Any] = {
+        "label": label,
+        "secret": secret,
+        "created": True,
+        "target_url": body.get("target_url", payload.get("target_url")),
+    }
+    if script:
+        info["script"] = script
     options = {
         **entry.options,
-        CONF_ACTIONS: {
-            **known_actions(entry),
-            # created + target_url: this integration keeps the action pointed at
-            # a live delivery path (action_targets.py).
-            action_id: {
-                "label": label,
-                "secret": secret,
-                "created": True,
-                "target_url": target_url,
-            },
-        },
+        CONF_ACTIONS: {**known_actions(entry), action_id: info},
     }
     if pull:
         options[CONF_LISTEN_ACTIONS] = True
@@ -214,24 +230,54 @@ async def _async_create_action(
     }
 
 
-async def _async_create_guest(
+async def _service_create_action(
     hass: HomeAssistant, call: ServiceCall
 ) -> ServiceResponse:
-    entry = _entry(hass)
-    payload: dict[str, Any] = {
-        "name": call.data["name"],
-        "actions": call.data["actions"],
-    }
-    expires_at: datetime | None = None
-    if "days" in call.data:
-        expires_at = dt_util.utcnow() + timedelta(days=call.data["days"])
-    elif "expires_at" in call.data:
+    return await async_create_action(
+        hass,
+        _entry(hass),
+        label=call.data["label"],
+        confirm=call.data.get("confirm"),
+        reply_ok=call.data.get("reply_ok"),
+    )
+
+
+async def async_list_actions(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> list[dict[str, Any]]:
+    """The number's actions, in menu order, wherever they were made."""
+    status, body = await api_request(hass, entry, "GET", "/v1/actions")
+    if status != 200:
+        raise refusal(status, body)
+    listed = body.get("actions") if isinstance(body, dict) else None
+    if not isinstance(listed, list):
+        raise _error("api_error", status=status, message="no list of actions")
+    return [
+        item for item in listed if isinstance(item, dict) and is_valid_id(item.get("id"))
+    ]
+
+
+async def async_create_guest(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    *,
+    name: str,
+    actions: list[str],
+    days: int | None = None,
+    expires_at: datetime | None = None,
+    hours: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Invite a guest: {guest_id, link, guest}. The link is a secret: never log it."""
+    payload: dict[str, Any] = {"name": name, "actions": actions}
+    if days is not None:
+        expires_at = dt_util.utcnow() + timedelta(days=days)
+    elif expires_at is not None:
         # A time without a zone is HA's local time.
-        expires_at = dt_util.as_utc(call.data["expires_at"])
+        expires_at = dt_util.as_utc(expires_at)
     if expires_at is not None:
         payload["expires_at"] = expires_at.isoformat()
-    if "hours" in call.data:
-        payload["hours"] = call.data["hours"]
+    if hours is not None:
+        payload["hours"] = hours
 
     status, body = await api_request(hass, entry, "POST", "/v1/guests", payload)
     if _guests_off(status, body):
@@ -245,7 +291,21 @@ async def _async_create_guest(
     return {"guest_id": guest.get("id"), "link": body.get("link"), "guest": guest}
 
 
-async def _async_remove_guest(
+async def _service_create_guest(
+    hass: HomeAssistant, call: ServiceCall
+) -> ServiceResponse:
+    return await async_create_guest(
+        hass,
+        _entry(hass),
+        name=call.data["name"],
+        actions=call.data["actions"],
+        days=call.data.get("days"),
+        expires_at=call.data.get("expires_at"),
+        hours=call.data.get("hours"),
+    )
+
+
+async def _service_remove_guest(
     hass: HomeAssistant, call: ServiceCall
 ) -> ServiceResponse:
     entry = _entry(hass)
@@ -272,9 +332,9 @@ async def _async_remove_guest(
 def async_register_action_services(hass: HomeAssistant) -> None:
     """Register the action and guest services, admin only (idempotent)."""
     for name, handler, schema in (
-        (SERVICE_CREATE_ACTION, _async_create_action, CREATE_ACTION_SCHEMA),
-        (SERVICE_CREATE_GUEST, _async_create_guest, CREATE_GUEST_SCHEMA),
-        (SERVICE_REMOVE_GUEST, _async_remove_guest, REMOVE_GUEST_SCHEMA),
+        (SERVICE_CREATE_ACTION, _service_create_action, CREATE_ACTION_SCHEMA),
+        (SERVICE_CREATE_GUEST, _service_create_guest, CREATE_GUEST_SCHEMA),
+        (SERVICE_REMOVE_GUEST, _service_remove_guest, REMOVE_GUEST_SCHEMA),
     ):
         if hass.services.has_service(DOMAIN, name):
             continue

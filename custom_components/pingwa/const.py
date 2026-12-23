@@ -40,7 +40,8 @@ ACTION_MAX_AGE = 300
 RECENT_RUNS_MAX = 512
 
 # Config entry options keys.
-# Actions whose deliveries this HA verifies: {action_id: {"label", "secret"}}.
+# Actions whose deliveries this HA verifies: {action_id: {"label", "secret"}},
+# plus "script" (an entity id) when a tap on it runs a script.
 # The secret is the action's own signing secret (whsec_...), returned by pingwa
 # only when the action is created; never the reply-webhook secret.
 CONF_ACTIONS = "actions"

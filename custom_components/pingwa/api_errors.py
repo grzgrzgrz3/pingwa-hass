@@ -71,8 +71,32 @@ def not_set_up_error() -> ServiceValidationError:
     return ServiceValidationError(translation_domain=DOMAIN, translation_key="not_set_up")
 
 
-def refusal(status: int, body: Any) -> HomeAssistantError:
+class PingwaRefusal(HomeAssistantError):
+    """pingwa answered with an error: the readable text plus what it was made of."""
+
+    def __init__(self, error: HomeAssistantError, status: int, code: Any, message: str) -> None:
+        """Wrap the translated error; the forms read status, code and message."""
+        super().__init__(
+            translation_domain=error.translation_domain,
+            translation_key=error.translation_key,
+            translation_placeholders=error.translation_placeholders,
+        )
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+def refusal(status: int, body: Any) -> PingwaRefusal:
     """A readable HomeAssistantError for a pingwa error answer."""
+    return PingwaRefusal(
+        _refusal_text(status, body),
+        status,
+        error_fields(body).get("error"),
+        error_message(body) or "no details",
+    )
+
+
+def _refusal_text(status: int, body: Any) -> HomeAssistantError:
     fields = error_fields(body)
     code = fields.get("error")
     message = error_message(body) or "no details"

@@ -35,6 +35,7 @@ async def _open(hass, entry, step: str):
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
     assert set(result["menu_options"]) == {
+        "create_button", "invite_guest",
         "recipients", "add_action", "remove_action", "listen"}
     return await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": step}

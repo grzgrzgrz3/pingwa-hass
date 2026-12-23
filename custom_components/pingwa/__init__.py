@@ -245,6 +245,7 @@ def _setup_webhook(hass: HomeAssistant, entry: PingwaConfigEntry) -> None:
             if action_id is not None:
                 return async_handle_action_delivery(
                     hass,
+                    entry,
                     entry.runtime_data.recent_runs,
                     action_id,
                     raw_body,

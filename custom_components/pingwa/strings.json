@@ -257,17 +257,72 @@
     "step": {
       "init": {
         "title": "pingwa options",
-        "description": "Who notify.pingwa sends to, and actions: buttons you tap in WhatsApp after writing menu; each tap fires the pingwa_action event here. What would you like to change?",
+        "description": "Create buttons that you or your guests tap in WhatsApp, and choose who notify.pingwa sends to. What would you like to do?",
         "menu_options": {
+          "create_button": "Create a button",
+          "invite_guest": "Invite a guest",
           "recipients": "Who notify.pingwa sends to",
           "add_action": "Add the secret of an action made elsewhere",
           "remove_action": "Forget an action",
           "listen": "Receive actions by polling (no public URL)"
         }
       },
+      "create_button": {
+        "title": "Create a button",
+        "description": "The button appears in WhatsApp when you write `menu` to pingwa. A tap on it runs a script in Home Assistant.",
+        "data": {
+          "name": "Button name",
+          "confirm": "Confirm first",
+          "script": "Script to run (optional)"
+        },
+        "data_description": {
+          "name": "The text on the button, 1 to 20 characters. For example: Front door.",
+          "confirm": "pingwa asks Yes or Cancel in WhatsApp before it runs the button.",
+          "script": "Home Assistant runs this script at each tap. To make one, go to Settings → Automations & scenes → Scripts. Leave it empty to use the pingwa_action event in an automation."
+        }
+      },
+      "button_created": {
+        "title": "Button created",
+        "description": "To try **{name}**, write `menu` to pingwa on WhatsApp and tap the button.\n\nTo let another person use it, open Configure again and choose Invite a guest."
+      },
+      "button_created_no_script": {
+        "title": "Button created",
+        "description": "To try **{name}**, write `menu` to pingwa on WhatsApp and tap the button.\n\nThe button has no script. Each tap fires the `pingwa_action` event with the action_id `{action_id}`: use it as the trigger of an automation."
+      },
+      "invite_guest": {
+        "title": "Invite a guest",
+        "description": "A guest taps the buttons you choose from their own WhatsApp. They see no other button and none of your messages.",
+        "data": {
+          "name": "Guest name",
+          "buttons": "Buttons",
+          "days": "Days of access"
+        },
+        "data_description": {
+          "name": "You see this name when the guest taps a button.",
+          "buttons": "The buttons this guest may tap.",
+          "days": "The access ends this many days from now."
+        }
+      },
+      "no_buttons": {
+        "title": "Create a button first",
+        "description": "A guest needs at least one button to tap, and you have none yet.",
+        "menu_options": {
+          "create_button": "Create a button"
+        }
+      },
+      "guest_invited": {
+        "title": "Send this invite to {name}",
+        "description": "Copy the link below and send it to **{name}**. They open it on their phone and send the message that is already written.\n\nThe invite works once and for 7 days. pingwa shows this link only now, so copy it before you close this window.",
+        "data": {
+          "link": "Invite link"
+        },
+        "data_description": {
+          "link": "Do not open it yourself: the first person who uses it becomes the guest."
+        }
+      },
       "add_action": {
         "title": "Add an action made elsewhere",
-        "description": "For an action you created outside Home Assistant (with curl or in the pingwa panel). Its target_url must be this integration's webhook: {webhook_url}. Paste the action's id and the secret (whsec_…) pingwa returned when the action was created; pingwa shows it only once. Deliveries are accepted only when this secret signs them. Actions created with the pingwa.create_action service are stored automatically.",
+        "description": "For an action you created outside Home Assistant (with curl or in the pingwa panel). Its target_url must be this integration's webhook: {webhook_url}. Paste the action's id and the secret (whsec_…) pingwa returned when the action was created; pingwa shows it only once. Deliveries are accepted only when this secret signs them. Buttons made with Create a button, and actions made with the pingwa.create_action service, are stored automatically.",
         "data": {
           "action_id": "Action id",
           "secret": "Action secret (whsec_…)",
@@ -313,10 +368,32 @@
     "error": {
       "invalid_action_id": "Enter the action's id as pingwa shows it (letters, digits, '-' and '_' only).",
       "invalid_secret": "That is not an action secret: it starts with whsec_ (an API key starting with pw_ does not work here).",
-      "invalid_recipients": "At most 25 members, separated by commas."
+      "invalid_recipients": "At most 25 members, separated by commas.",
+      "cannot_connect": "Could not reach pingwa. Check your internet connection and try again.",
+      "invalid_auth": "pingwa rejected the API key. Close this window and choose Reconfigure → Change the pingwa API key.",
+      "missing_scope": "This API key may not do this. pingwa says: {message} Create a full-access key of your main number in the pingwa panel, then choose Reconfigure → Change the pingwa API key.",
+      "plan_limit": "Your pingwa plan does not allow this. pingwa says: {message}",
+      "refused": "pingwa refused this: {message}",
+      "too_many_requests": "Too many requests in a short time. Wait a moment and try again.",
+      "guests_unavailable": "Guests are not available on this pingwa server yet. Your buttons already work for you.",
+      "invalid_button_name": "Enter a name of 1 to 20 characters.",
+      "invalid_buttons": "Choose 1 to 10 buttons.",
+      "invalid_days": "Enter a whole number of days, from 1 to 3650.",
+      "invalid_guest_name": "Enter a name of 1 to 64 characters.",
+      "name_taken": "You already have a button with this name. Choose another name.",
+      "no_external_url": "pingwa cannot reach this Home Assistant: it has no external URL. Set one under Settings → System → Network, or close this window and choose Reconfigure → Use polling, which needs no URL.",
+      "script_missing": "This script does not exist. Choose another script.",
+      "url_refused": "pingwa cannot use this Home Assistant's external URL: it must be a public HTTPS address. Change it under Settings → System → Network, or close this window and choose Reconfigure → Use polling, which needs no URL."
     },
     "abort": {
-      "no_actions": "This Home Assistant knows no action secret yet. Create one with the pingwa.create_action service or add one first."
+      "no_actions": "This Home Assistant knows no button yet. Choose Create a button first, or add the secret of an action made elsewhere.",
+      "cannot_connect": "Could not reach pingwa. Check your internet connection and try again.",
+      "invalid_auth": "pingwa rejected the API key. Close this window and choose Reconfigure → Change the pingwa API key.",
+      "missing_scope": "This API key may not do this. pingwa says: {message} Create a full-access key of your main number in the pingwa panel, then choose Reconfigure → Change the pingwa API key.",
+      "plan_limit": "Your pingwa plan does not allow this. pingwa says: {message}",
+      "refused": "pingwa refused this: {message}",
+      "too_many_requests": "Too many requests in a short time. Wait a moment and try again.",
+      "no_link": "pingwa invited the guest but sent no link. Open the pingwa panel to get a new link for this guest."
     }
   },
   "issues": {

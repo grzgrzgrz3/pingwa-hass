@@ -1,6 +1,7 @@
 {
   "domain": "pingwa",
   "name": "pingwa (WhatsApp)",
+  "after_dependencies": ["script"],
   "codeowners": ["@grzgrzgrz3"],
   "config_flow": true,
   "dependencies": ["webhook"],

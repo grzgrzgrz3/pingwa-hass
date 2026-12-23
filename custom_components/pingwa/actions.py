@@ -12,7 +12,8 @@ WhatsApp. Each tap is one run with its own ``run_id``. pingwa delivers it:
   the integration's key and answers ``POST /v1/actions/events/{run_id}/result``.
 
 Both fire :data:`EVENT_ACTION` with the same fields, once per ``run_id``, and
-never carry a phone number: only the whitelisted fields below are copied.
+never carry a phone number: only the whitelisted fields below are copied. The
+same place starts the script stored with the action, if it has one.
 """
 
 from __future__ import annotations
@@ -31,7 +32,8 @@ from typing import Any
 import aiohttp
 from aiohttp.web import Response
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import ATTR_ENTITY_ID, SERVICE_TURN_ON, STATE_UNAVAILABLE
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
@@ -126,21 +128,84 @@ def event_data(payload: dict[str, Any]) -> dict[str, Any]:
 
 @callback
 def async_fire_action(
-    hass: HomeAssistant, recent: RecentRuns, payload: dict[str, Any]
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    recent: RecentRuns,
+    payload: dict[str, Any],
 ) -> bool:
-    """Fire EVENT_ACTION for one run, once per run_id. True when it fired."""
+    """Fire EVENT_ACTION for one run, once per run_id. True when it fired.
+
+    Also starts the action's own script, if it has one. The payload must be
+    verified already: by its signature, or because it came over the API.
+    """
     run_id = payload.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         return False
     if not recent.add(run_id):
         _LOGGER.debug("pingwa action run %s already handled; not fired again", run_id)
         return False
-    hass.bus.async_fire(EVENT_ACTION, event_data(payload))
+    data = event_data(payload)
+    context = Context()
+    hass.bus.async_fire(EVENT_ACTION, data, context=context)
+    if script := action_script(entry, data["action_id"]):
+        # Its own task: whatever the script does, the tap is answered.
+        hass.async_create_task(
+            _async_start_script(hass, script, data, context),
+            f"pingwa action script {script}",
+        )
     return True
 
 
+def action_script(entry: ConfigEntry, action_id: Any) -> str | None:
+    """The script a tap on this action runs, or None."""
+    info = known_actions(entry).get(action_id) if isinstance(action_id, str) else None
+    script = info.get("script") if isinstance(info, dict) else None
+    return script if isinstance(script, str) and script else None
+
+
+async def _async_start_script(
+    hass: HomeAssistant, script: str, data: dict[str, Any], context: Context
+) -> None:
+    """Start a script with the variables the blueprint passes; never raise."""
+    state = hass.states.get(script)
+    if state is None or state.state == STATE_UNAVAILABLE:
+        # script.turn_on only warns about a script that is not there.
+        _LOGGER.error(
+            "pingwa button %s was tapped, but its script %s %s: nothing was run",
+            data["action"],
+            script,
+            "does not exist" if state is None else "is unavailable",
+        )
+        return
+    try:
+        # turn_on returns once the script has started; the script integration
+        # logs the errors of its steps.
+        await hass.services.async_call(
+            "script",
+            SERVICE_TURN_ON,
+            {
+                ATTR_ENTITY_ID: script,
+                "variables": {
+                    "action": data["action"],
+                    "action_id": data["action_id"],
+                    "actor_name": data["actor"]["name"],
+                    "actor_role": data["actor"]["role"],
+                    "run_id": data["run_id"],
+                },
+            },
+            blocking=True,
+            context=context,
+        )
+    except Exception:
+        _LOGGER.exception(
+            "pingwa button %s was tapped, but Home Assistant could not start %s",
+            data["action"],
+            script,
+        )
+
+
 def known_actions(entry: ConfigEntry) -> dict[str, dict[str, Any]]:
-    """The actions whose secret this entry holds: {action_id: {label, secret}}."""
+    """The actions whose secret this entry holds: {action_id: {label, secret, ...}}."""
     actions = entry.options.get(CONF_ACTIONS) or {}
     return actions if isinstance(actions, dict) else {}
 
@@ -245,6 +310,7 @@ class ClockSkew:
 @callback
 def async_handle_action_delivery(
     hass: HomeAssistant,
+    entry: ConfigEntry,
     recent: RecentRuns,
     action_id: str,
     raw_body: bytes,
@@ -279,7 +345,7 @@ def async_handle_action_delivery(
         return Response(status=409)
     if clock is not None:
         clock.accepted(hass)
-    async_fire_action(hass, recent, payload)
+    async_fire_action(hass, entry, recent, payload)
     return Response(status=200)
 
 
@@ -400,7 +466,7 @@ class PingwaActionListener:
             # It goes into the result URL's path: not an id, not handled.
             _LOGGER.warning("pingwa action event with a malformed run_id ignored")
             return
-        async_fire_action(self.hass, self._recent, event)
+        async_fire_action(self.hass, self.entry, self._recent, event)
         session = async_get_clientsession(self.hass)
         try:
             async with session.post(
