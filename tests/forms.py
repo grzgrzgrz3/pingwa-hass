@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import MagicMock
 
+import aiohttp
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -49,6 +51,11 @@ def plan_refusal(message: str) -> tuple:
         402, {"detail": {"error": "plan_limit", "message": message}},
         "plan_limit", message,
     )
+
+
+# Refused before anything was sent, and sent with no answer.
+OFFLINE = aiohttp.ClientConnectorError(MagicMock(), OSError("offline"))
+LOST_ANSWERS = [TimeoutError(), aiohttp.ServerDisconnectedError()]
 
 
 async def park(method, url, data):

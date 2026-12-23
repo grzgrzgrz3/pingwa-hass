@@ -68,6 +68,7 @@ def test_every_failed_call_has_a_text_in_the_forms() -> None:
     options = _strings()["options"]
     codes = {*_FORM_ERRORS.values(), "name_taken", "url_refused", "refused"}
     assert codes <= set(options["error"])
+    assert {"no_answer_button", "no_answer_guest"} <= set(options["error"])
     # Listing the buttons: no form yet, so the dialog ends with the reason.
     not_from_a_list = {
         "guests_unavailable", "name_taken", "no_external_url", "url_refused"}

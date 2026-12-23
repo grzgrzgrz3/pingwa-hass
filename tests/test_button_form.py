@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 
-import aiohttp
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
@@ -26,6 +25,8 @@ from .forms import (
     EVENTS_URL,
     EXTERNAL_URL,
     KEY_REFUSAL,
+    LOST_ANSWERS,
+    OFFLINE,
     SCOPE_REFUSAL,
     SECRET,
     TARGET_URL,
@@ -260,6 +261,12 @@ BAD_URL = (
                 "message": "target_url must be a public https URL."}},
     "url_refused", None,
 )
+HTTP_URL = (
+    422,
+    {"detail": [{"loc": ["body", "target_url"],
+                 "msg": "Value error, target_url must start with https://"}]},
+    "url_refused", None,
+)
 OTHER = (
     422, {"detail": [{"msg": "Value error, label must be printable"}]},
     "refused", "label must be printable",
@@ -275,8 +282,8 @@ NO_SECRET = (201, {"id": "a1b2c3d4"}, "refused", "no id or secret")
 @pytest.mark.parametrize("transport", ["webhook", "poll"])
 @pytest.mark.parametrize(
     ("status", "answer", "error", "text"),
-    [NAME_TAKEN, LIMIT, SCOPE_REFUSAL, KEY_REFUSAL, BAD_URL, OTHER, BUSY, PROXY,
-     NO_SECRET],
+    [NAME_TAKEN, LIMIT, SCOPE_REFUSAL, KEY_REFUSAL, BAD_URL, HTTP_URL, OTHER, BUSY,
+     PROXY, NO_SECRET],
 )
 async def test_a_refusal_is_shown_in_the_form(
     hass, config_entry, aioclient_mock, transport, status, answer, error, text
@@ -302,15 +309,21 @@ async def test_a_refusal_is_shown_in_the_form(
     assert (await submit(hass, result, data))["step_id"] == "button_created"
 
 
-@pytest.mark.parametrize("exc", [TimeoutError(), aiohttp.ClientError("offline")])
-async def test_no_connection(hass, config_entry, aioclient_mock, exc) -> None:
+@pytest.mark.parametrize(
+    ("exc", "error"),
+    [(OFFLINE, "cannot_connect"), *((e, "no_answer_button") for e in LOST_ANSWERS)],
+)
+async def test_no_connection(
+    hass, config_entry, aioclient_mock, exc, error
+) -> None:
+    """After a lost answer the button may exist: the text says what to do."""
     entry = await setup_transport(hass, aioclient_mock, config_entry, "webhook")
     aioclient_mock.post(ACTIONS_URL, exc=exc)
     form = await open_form(hass, entry, "create_button")
 
     result = await submit(hass, form, INPUT)
 
-    assert result["errors"] == {"base": "cannot_connect"}
+    assert result["errors"] == {"base": error}
     assert shown(result) == INPUT
 
 

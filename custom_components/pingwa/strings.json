@@ -383,7 +383,9 @@
       "name_taken": "You already have a button with this name. Choose another name.",
       "no_external_url": "pingwa cannot reach this Home Assistant: it has no external URL. Set one under Settings → System → Network, or close this window and choose Reconfigure → Use polling, which needs no URL.",
       "script_missing": "This script does not exist. Choose another script.",
-      "url_refused": "pingwa cannot use this Home Assistant's external URL: it must be a public HTTPS address. Change it under Settings → System → Network, or close this window and choose Reconfigure → Use polling, which needs no URL."
+      "url_refused": "pingwa cannot use this Home Assistant's external URL: it must be a public HTTPS address. Change it under Settings → System → Network, or close this window and choose Reconfigure → Use polling, which needs no URL.",
+      "no_answer_button": "pingwa did not answer in time. It may have created the button, but Home Assistant cannot use that one. Try again. If pingwa then says that the name is taken, delete the button in the pingwa panel first.",
+      "no_answer_guest": "pingwa did not answer in time. It may have created the guest. Before you try again, look at your guests in the pingwa panel and remove this one if it is there."
     },
     "abort": {
       "no_actions": "This Home Assistant knows no button yet. Choose Create a button first, or add the secret of an action made elsewhere.",

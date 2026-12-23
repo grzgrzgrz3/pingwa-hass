@@ -15,9 +15,10 @@ It also provides:
   household (see [Send to your household](#send-to-your-household)),
 - a **`pingwa.ask` service** — send a question (optionally with up to 3
   buttons), wait for the answer, and get it back as service response data,
-- **actions** — buttons you (or a guest) tap in WhatsApp that fire a
-  `pingwa_action` event, a blueprint to run a script on a tap, and services to
-  create actions and invite or remove guests.
+- **buttons in WhatsApp** — you, or a guest you invite, tap a button and Home
+  Assistant runs a script, for example to open the front door. You create the
+  button and invite the guest in the integration's **Configure** screen (see
+  [Buttons and guests](#buttons-and-guests-whatsapp-as-a-remote-control)).
 
 ## Requirements
 
@@ -207,15 +208,46 @@ automation:
               entity_id: switch.garage_door
 ```
 
-## Actions: WhatsApp as a remote control
+## Buttons and guests: WhatsApp as a remote control
 
-An **action** is a named button you tap in WhatsApp (write `menu` to the pingwa
-number, tap it). Each tap fires a **`pingwa_action`** event in Home Assistant,
-so an automation can open the garage door, toggle a light or run a script.
-Team members and guests you invite can tap your actions too; the event says who
-tapped.
+Write `menu` to pingwa on WhatsApp and tap a button: Home Assistant runs your
+script. Team members and guests you invite can tap your buttons too.
 
-### Create an action: `pingwa.create_action`
+### Create a button
+
+1. Make a script that does the work, for example one that unlocks the front
+   door (**Settings → Automations & Scenes → Scripts**).
+2. Open **Settings → Devices & Services → pingwa → Configure → Create a
+   button**.
+3. Enter the button's name (1 to 20 characters) and choose the script. With
+   **Confirm first** on, pingwa asks Yes or Cancel before it runs the button.
+4. Write `menu` to pingwa on WhatsApp and tap the button.
+
+The script gets the variables `action` (the button's name), `action_id`,
+`actor_name`, `actor_role` (`owner`, `member` or `guest`) and `run_id`. It
+starts once per tap. If the script is missing or fails, Home Assistant logs an
+error, but the person who tapped still reads "Done": have the script send a
+message if they must know.
+
+The script is optional. Each tap also fires the
+[`pingwa_action` event](#the-pingwa_action-event), which an automation can use.
+
+### Invite a guest
+
+1. Open **Settings → Devices & Services → pingwa → Configure → Invite a
+   guest**.
+2. Enter the guest's name, choose the buttons they may tap, and set how many
+   days the access lasts.
+3. Copy the link on the last screen and send it to the guest. pingwa shows it
+   only once. The invite works once and for 7 days.
+
+The guest opens the link in their own WhatsApp and sends the message that is
+already written. They see only the buttons you chose, and never your messages.
+Your pingwa plan limits the number of buttons and guests and the days of access.
+
+### In YAML: `pingwa.create_action`
+
+pingwa's API calls a button an **action**, and so do the services and the event.
 
 ```yaml
 action:
@@ -327,6 +359,10 @@ automation:
 
 ### Blueprint: run a script when a pingwa action is tapped
 
+For actions made in YAML or elsewhere. A button made with **Create a button**
+runs its script by itself: do not use the blueprint for it too, or the script
+runs twice.
+
 [`blueprints/automation/pingwa/run_script_on_action.yaml`](blueprints/automation/pingwa/run_script_on_action.yaml)
 asks for an action id and a script, and runs the script on every tap of that
 action. The script gets the variables `action`, `action_id`, `actor_name`,
@@ -337,10 +373,9 @@ action. The script gets the variables `action`, `action_id`, `actor_name`,
 Or **Settings → Automations & Scenes → Blueprints → Import blueprint** and paste
 `https://github.com/grzgrzgrz3/pingwa-hass/blob/main/blueprints/automation/pingwa/run_script_on_action.yaml`.
 
-### Guests: `pingwa.create_guest` and `pingwa.remove_guest`
+### Guests in YAML: `pingwa.create_guest` and `pingwa.remove_guest`
 
-A guest gets your chosen actions in their own WhatsApp and nothing else (they
-never see your messages). Create one at check-in and remove them at check-out,
+Create a guest at check-in and remove them at check-out,
 for example from a calendar automation:
 
 ```yaml
@@ -400,9 +435,6 @@ diagnostics download redacts them.
 
 ## Known limitations
 
-- **Guests are not open on pingwa yet.** Until they are, `pingwa.create_guest`
-  fails with "guests are not available on this pingwa server yet". Actions
-  already work for your own taps.
 - **One pull listener per number.** pingwa hands each tap of an action with no
   `target_url` to a single listener. Leave **Receive actions by polling** off if
   `pingwa listen` (or another Home Assistant) already listens for the same

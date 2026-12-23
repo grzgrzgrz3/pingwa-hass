@@ -22,6 +22,8 @@ from .forms import (
     GUESTS_URL,
     KEY_REFUSAL,
     LINK,
+    LOST_ANSWERS,
+    OFFLINE,
     SCOPE_REFUSAL,
     body,
     calls,
@@ -64,7 +66,8 @@ async def test_invite_a_guest(hass, config_entry, aioclient_mock, transport) -> 
 
     form = await open_form(hass, entry, "invite_guest")
     assert form["type"] is FlowResultType.FORM
-    assert shown(form) == {"days": 7}
+    # No button is ticked for the user.
+    assert shown(form) == {"buttons": [], "days": 7}
     selector = form["data_schema"].schema["buttons"]
     assert selector.config["multiple"] is True
     assert selector.config["options"] == [
@@ -175,15 +178,22 @@ async def test_a_refusal_is_shown_in_the_form(
         assert text in result["description_placeholders"]["message"]
 
 
-async def test_no_connection_on_submit(hass, config_entry, aioclient_mock) -> None:
+@pytest.mark.parametrize(
+    ("exc", "error"),
+    [(OFFLINE, "cannot_connect"), *((e, "no_answer_guest") for e in LOST_ANSWERS)],
+)
+async def test_no_connection_on_submit(
+    hass, config_entry, aioclient_mock, exc, error
+) -> None:
+    """After a lost answer the guest may exist: a blind retry makes another."""
     entry = await setup_transport(hass, aioclient_mock, config_entry, "webhook")
     aioclient_mock.get(ACTIONS_URL, json=LISTED)
-    aioclient_mock.post(GUESTS_URL, exc=TimeoutError())
+    aioclient_mock.post(GUESTS_URL, exc=exc)
     form = await open_form(hass, entry, "invite_guest")
 
     result = await submit(hass, form, INPUT)
 
-    assert result["errors"] == {"base": "cannot_connect"}
+    assert result["errors"] == {"base": error}
     assert shown(result) == INPUT
 
 

@@ -804,13 +804,27 @@ def _form_error(err: HomeAssistantError) -> tuple[str, dict[str, str]]:
         message = err.message
         if err.code == "label_taken":
             return "name_taken", {"message": message}
-        if err.code == "invalid_target_url":
+        # A private host has its own code; plain http fails the request model.
+        if err.code == "invalid_target_url" or (
+            err.status == 422 and "target_url" in message
+        ):
             return "url_refused", {"message": message}
     if (key := _FORM_ERRORS.get(err.translation_key or "")) is not None:
         return key, {"message": message}
     if isinstance(err, PingwaRefusal):
         message = f"{message} (status {err.status})"
     return "refused", {"message": message or str(err)}
+
+
+def _answer_lost(err: HomeAssistantError) -> bool:
+    """Whether the request may have reached pingwa, though no answer came back.
+
+    pingwa may then have created the button or the guest: a plain "try again"
+    would make a second guest, or fail on the button's own name.
+    """
+    return err.translation_key == "cannot_connect" and not isinstance(
+        err.__cause__, (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+    )
 
 
 class PingwaOptionsFlow(OptionsFlow):
@@ -901,6 +915,8 @@ class PingwaOptionsFlow(OptionsFlow):
                     )
                 except HomeAssistantError as err:
                     error, placeholders = _form_error(err)
+                    if _answer_lost(err):
+                        error = "no_answer_button"
                     errors["name" if error == "name_taken" else "base"] = error
                 else:
                     self._name = created["label"]
@@ -1010,6 +1026,8 @@ class PingwaOptionsFlow(OptionsFlow):
                     )
                 except HomeAssistantError as err:
                     errors["base"], placeholders = _form_error(err)
+                    if _answer_lost(err):
+                        errors["base"] = "no_answer_guest"
                 else:
                     if not (link := created["link"]):
                         # The guest exists: another submit would invite a second.
@@ -1024,7 +1042,9 @@ class PingwaOptionsFlow(OptionsFlow):
                 vol.Schema(
                     {
                         vol.Required("name"): TextSelector(),
-                        vol.Required("buttons"): SelectSelector(
+                        # Without a default the frontend ticks the first button:
+                        # the user must choose what a guest may open.
+                        vol.Required("buttons", default=[]): SelectSelector(
                             SelectSelectorConfig(
                                 options=self._buttons,
                                 multiple=True,
