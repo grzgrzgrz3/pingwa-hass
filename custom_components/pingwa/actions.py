@@ -163,18 +163,36 @@ def action_script(entry: ConfigEntry, action_id: Any) -> str | None:
     return script if isinstance(script, str) and script else None
 
 
+def _script_gone(hass: HomeAssistant, script: str) -> str | None:
+    """Why this script cannot run at all, or None."""
+    state = hass.states.get(script)
+    if state is None:
+        return "does not exist"
+    return "is unavailable" if state.state == STATE_UNAVAILABLE else None
+
+
+@callback
+def async_can_run(hass: HomeAssistant, entry: ConfigEntry, action_id: Any) -> bool:
+    """Whether a tap on this action can do its work: False when its script is gone.
+
+    The answer to pingwa: the person who tapped must not read "Done" at a door
+    that nothing opened. An action without a script is always answered as done.
+    """
+    script = action_script(entry, action_id)
+    return script is None or _script_gone(hass, script) is None
+
+
 async def _async_start_script(
     hass: HomeAssistant, script: str, data: dict[str, Any], context: Context
 ) -> None:
     """Start a script with the variables the blueprint passes; never raise."""
-    state = hass.states.get(script)
-    if state is None or state.state == STATE_UNAVAILABLE:
+    if (gone := _script_gone(hass, script)) is not None:
         # script.turn_on only warns about a script that is not there.
         _LOGGER.error(
             "pingwa button %s was tapped, but its script %s %s: nothing was run",
             data["action"],
             script,
-            "does not exist" if state is None else "is unavailable",
+            gone,
         )
         return
     try:
@@ -319,7 +337,9 @@ def async_handle_action_delivery(
     """Answer a push delivery whose signature matched action_id's secret.
 
     The event fires here, before the handler returns. An empty 200 tells pingwa
-    the run succeeded, so the person who tapped hears the action's reply_ok.
+    the run succeeded, so the person who tapped hears the action's reply_ok. A
+    503 (the action's script is gone) makes it "Could not run <label>"; pingwa
+    sends a tap once and never retries.
     """
     try:
         payload = json.loads(raw_body)
@@ -345,8 +365,9 @@ def async_handle_action_delivery(
         return Response(status=409)
     if clock is not None:
         clock.accepted(hass)
+    can_run = async_can_run(hass, entry, action_id)
     async_fire_action(hass, entry, recent, payload)
-    return Response(status=200)
+    return Response(status=200 if can_run else 503)
 
 
 class PingwaActionListener:
@@ -457,7 +478,8 @@ class PingwaActionListener:
         """Fire the event, then answer the run so the person who tapped hears it.
 
         The body came over the authenticated API (TLS + the integration's key),
-        so it needs no signature. ok with no reply: pingwa sends reply_ok.
+        so it needs no signature. ok with no reply: pingwa sends reply_ok; not
+        ok (the action's script is gone): "Could not run <label>".
         """
         if event.get("event", ACTION_TRIGGERED) != ACTION_TRIGGERED:
             return
@@ -466,13 +488,14 @@ class PingwaActionListener:
             # It goes into the result URL's path: not an id, not handled.
             _LOGGER.warning("pingwa action event with a malformed run_id ignored")
             return
+        can_run = async_can_run(self.hass, self.entry, event.get("action_id"))
         async_fire_action(self.hass, self.entry, self._recent, event)
         session = async_get_clientsession(self.hass)
         try:
             async with session.post(
                 f"{self._api_base}/v1/actions/events/{path_id(run_id)}/result",
                 headers=self._headers,
-                json={"ok": True},
+                json={"ok": can_run},
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status != 200:

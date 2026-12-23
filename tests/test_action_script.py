@@ -22,7 +22,16 @@ from custom_components.pingwa.const import (
 )
 
 from .conftest import WEBHOOK_ID, setup_entry
-from .forms import EVENTS_URL, INBOX_URL, calls, park, poll_entry, wait_for, with_options
+from .forms import (
+    EVENTS_URL,
+    INBOX_URL,
+    body,
+    calls,
+    park,
+    poll_entry,
+    wait_for,
+    with_options,
+)
 
 SECRET = "whsec_front_door"
 RUN_ID = "4f1c9e0a2b3d4c5e6f708192a3b4c5d6"
@@ -177,7 +186,7 @@ async def test_a_polled_tap_of_another_action_runs_nothing(
 
 @pytest.mark.parametrize("state", [None, "unavailable"])
 @pytest.mark.parametrize("script_loaded", [True, False])
-async def test_a_missing_script_is_logged_and_the_event_still_fires(
+async def test_a_missing_script_is_logged_and_reported_and_the_event_still_fires(
     hass, config_entry, hass_client_no_auth, caplog, state, script_loaded
 ) -> None:
     if script_loaded:
@@ -191,12 +200,50 @@ async def test_a_missing_script_is_logged_and_the_event_still_fires(
     response = await _post(client, _event())
     await hass.async_block_till_done()
 
-    assert response.status == 200
+    # Not 2xx: pingwa tells the person "Could not run Front door", not "Done".
+    assert response.status == 503
     assert await response.read() == b""
     assert len(events) == 1
     (error,) = _errors(caplog)
     assert "script.unlock" in error
     assert "Front door" in error
+
+
+@pytest.mark.parametrize(
+    ("actions", "state", "ok"),
+    [
+        (WITH_SCRIPT, None, False),
+        (WITH_SCRIPT, "unavailable", False),
+        (WITH_SCRIPT, "off", True),
+        ({"a1": {"label": "Front door", "secret": SECRET}}, None, True),
+        ({}, None, True),
+    ],
+    ids=["missing", "unavailable", "there", "no script", "unknown action"],
+)
+async def test_a_polled_tap_is_answered_with_whether_the_script_was_there(
+    hass, aioclient_mock, actions, state, ok
+) -> None:
+    async def _turn_on(call: ServiceCall) -> None:
+        return
+
+    hass.services.async_register("script", "turn_on", _turn_on)
+    if state is not None:
+        hass.states.async_set("script.unlock", state)
+    aioclient_mock.get(INBOX_URL, side_effect=park)
+    aioclient_mock.get(EVENTS_URL, side_effect=_batches([_event()]))
+    aioclient_mock.post(RESULT_URL, json={"result": "ok"})
+    events = async_capture_events(hass, EVENT_ACTION)
+
+    await setup_entry(
+        hass, poll_entry({CONF_ACTIONS: actions, CONF_LISTEN_ACTIONS: True})
+    )
+    await wait_for(lambda: calls(aioclient_mock, "POST", RESULT_URL))
+    await hass.async_block_till_done()
+
+    (post,) = calls(aioclient_mock, "POST", RESULT_URL)
+    # No reason is sent: a guest would read it.
+    assert body(post) == {"ok": ok}
+    assert len(events) == 1
 
 
 async def test_a_failing_start_is_logged_and_the_event_still_fires(

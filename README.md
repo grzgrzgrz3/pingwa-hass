@@ -225,9 +225,12 @@ script. Team members and guests you invite can tap your buttons too.
 
 The script gets the variables `action` (the button's name), `action_id`,
 `actor_name`, `actor_role` (`owner`, `member` or `guest`) and `run_id`. It
-starts once per tap. If the script is missing or fails, Home Assistant logs an
-error, but the person who tapped still reads "Done": have the script send a
-message if they must know.
+starts once per tap.
+
+If the script no longer exists or is unavailable, the person who tapped reads
+"Could not run" and the button's name, and Home Assistant logs an error. A
+script that starts and then fails (for example, the lock is offline) still
+answers "Done": have the script send a message if they must know.
 
 The script is optional. Each tap also fires the
 [`pingwa_action` event](#the-pingwa_action-event), which an automation can use.
@@ -311,7 +314,9 @@ secret, its deliveries are refused. For an action with no `target_url`, turn on
 | `context` | only for a tap on an alert's button: `{"message_id", "ref"}` |
 
 The event never carries a phone number. The answer to pingwa is an empty
-`200`, so whoever tapped hears the action's `reply_ok` (or "Done").
+`200`, so whoever tapped hears the action's `reply_ok` (or "Done"). When the
+button's own script is gone, the answer is a `503` (polling: `ok: false`) and
+they read "Could not run" instead. The event fires in both cases.
 
 How a tap is checked before the event fires:
 
