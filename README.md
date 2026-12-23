@@ -93,7 +93,7 @@ action:
 
 `pingwa.ask` sends a question and can wait for the answer (supports service
 response data). Fields: `text` (required), `buttons` (optional, up to 3
-labels), `timeout` (optional, seconds), `to` (optional: `me`, `team` or
+labels), `timeout` (optional, seconds: 60 by default, 90 at most), `to` (optional: `me`, `team` or
 member names, see below).
 
 ```yaml
@@ -102,7 +102,7 @@ action:
     data:
       text: "Gate left open — close it?"
       buttons: ["Close it", "Leave it"]
-      timeout: 300
+      timeout: 90
     response_variable: answer
   - if:
       - condition: template
@@ -117,7 +117,9 @@ Button ids are positional: `b0` is the first button in your `buttons` list,
 `b1` the second, `b2` the third.
 
 When nobody answers within the timeout the service returns
-`{"answered": false}` instead of failing.
+`{"answered": false}` instead of failing. pingwa waits 90 seconds at most: a
+longer `timeout` is cut to 90. The question stays open, and a later answer still
+arrives as a [`pingwa_reply` event](#the-pingwa_reply-event).
 
 ## Send to your household
 
