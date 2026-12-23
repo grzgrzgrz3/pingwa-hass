@@ -136,6 +136,33 @@ async def test_a_button_without_a_script(hass, config_entry, aioclient_mock) -> 
     assert entry.options[CONF_ACTIONS]["a1b2c3d4"]["secret"] == SECRET
 
 
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        ({"reply": " Opening the front door "}, {"reply_ok": "Opening the front door"}),
+        ({"reply": "x" * 1024}, {"reply_ok": "x" * 1024}),
+        ({"reply": "   "}, {}),
+        ({"reply": ""}, {}),
+        ({}, {}),
+    ],
+    ids=["text", "longest", "blank", "empty", "left out"],
+)
+async def test_the_message_after_a_tap(
+    hass, config_entry, aioclient_mock, typed, sent
+) -> None:
+    """Off by default: nothing is sent and pingwa answers with its own text."""
+    entry = await setup_transport(hass, aioclient_mock, config_entry, "webhook")
+    aioclient_mock.post(ACTIONS_URL, status=201, json=_created())
+    form = await open_form(hass, entry, "create_button")
+
+    done = await submit(hass, form, {**INPUT, **typed})
+
+    assert done["step_id"] == "button_created"
+    assert body(calls(aioclient_mock, "POST", ACTIONS_URL)[0]) == {
+        "label": "Front door", "confirm": True, "target_url": TARGET_URL, **sent,
+    }
+
+
 @pytest.mark.parametrize("transport", ["webhook", "poll"])
 async def test_the_secret_stays_when_the_dialog_is_closed(
     hass, config_entry, aioclient_mock, transport
@@ -291,7 +318,7 @@ async def test_a_refusal_is_shown_in_the_form(
     entry = await setup_transport(hass, aioclient_mock, config_entry, transport)
     aioclient_mock.post(ACTIONS_URL, status=status, json=answer)
     form = await open_form(hass, entry, "create_button")
-    data = {**INPUT, "confirm": False}
+    data = {**INPUT, "confirm": False, "reply": "Opening"}
 
     result = await submit(hass, form, data)
 
@@ -351,6 +378,7 @@ async def test_no_external_url(hass, config_entry, aioclient_mock) -> None:
     [
         ({"name": "   "}, {"name": "invalid_button_name"}),
         ({"name": "x" * 21}, {"name": "invalid_button_name"}),
+        ({"reply": "x" * 1025}, {"reply": "invalid_reply"}),
         ({"script": "script.gone"}, {"script": "script_missing"}),
         ({"script": "light.kitchen"}, {"script": "script_missing"}),
     ],

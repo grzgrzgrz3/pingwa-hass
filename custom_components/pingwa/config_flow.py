@@ -61,6 +61,7 @@ from .action_services import (
     LABEL_MAX,
     MENU_ROWS,
     NAME_MAX,
+    REPLY_MAX,
     async_create_action,
     async_create_guest,
     async_list_actions,
@@ -896,8 +897,12 @@ class PingwaOptionsFlow(OptionsFlow):
         if user_input is not None:
             name = user_input["name"].strip()
             script: str | None = user_input.get("script")
+            # Empty: not sent, so pingwa answers a tap with its own "Done".
+            reply = (user_input.get("reply") or "").strip() or None
             if not 1 <= len(name) <= LABEL_MAX:
                 errors["name"] = "invalid_button_name"
+            if reply and len(reply) > REPLY_MAX:
+                errors["reply"] = "invalid_reply"
             if script and (
                 not script.startswith("script.") or self.hass.states.get(script) is None
             ):
@@ -910,6 +915,7 @@ class PingwaOptionsFlow(OptionsFlow):
                             self.config_entry,
                             label=name,
                             confirm=user_input["confirm"],
+                            reply_ok=reply,
                             script=script,
                         )
                     )
@@ -937,6 +943,7 @@ class PingwaOptionsFlow(OptionsFlow):
                                 filter=EntityFilterSelectorConfig(domain="script")
                             )
                         ),
+                        vol.Optional("reply"): TextSelector(),
                     }
                 ),
                 user_input,

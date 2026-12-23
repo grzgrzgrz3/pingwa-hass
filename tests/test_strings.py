@@ -78,7 +78,7 @@ def test_every_failed_call_has_a_text_in_the_forms() -> None:
 def test_every_field_of_the_forms_has_a_name() -> None:
     steps = _strings()["options"]["step"]
     for step, fields in (
-        ("create_button", {"name", "confirm", "script"}),
+        ("create_button", {"name", "confirm", "script", "reply"}),
         ("invite_guest", {"name", "buttons", "days"}),
         ("guest_invited", {"link"}),
     ):

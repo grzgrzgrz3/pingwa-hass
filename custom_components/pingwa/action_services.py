@@ -72,6 +72,8 @@ _HTTP_TIMEOUT = aiohttp.ClientTimeout(total=15)
 LABEL_MAX = 20
 MENU_ROWS = 10
 NAME_MAX = 64
+# The longest reply_ok (api.MAX_TEXT).
+REPLY_MAX = 1024
 # The longest guest access that days can ask for.
 DAYS_MAX = 3650
 

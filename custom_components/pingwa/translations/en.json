@@ -273,12 +273,14 @@
         "data": {
           "name": "Button name",
           "confirm": "Confirm first",
-          "script": "Script to run (optional)"
+          "script": "Script to run (optional)",
+          "reply": "Message after a tap (optional)"
         },
         "data_description": {
           "name": "The text on the button, 1 to 20 characters. For example: Front door.",
           "confirm": "pingwa asks Yes or Cancel in WhatsApp before it runs the button.",
-          "script": "Home Assistant runs this script at each tap. To make one, go to Settings → Automations & scenes → Scripts. Leave it empty to use the pingwa_action event in an automation."
+          "script": "Home Assistant runs this script at each tap. To make one, go to Settings → Automations & scenes → Scripts. Leave it empty to use the pingwa_action event in an automation.",
+          "reply": "What the person who tapped reads when the script starts. For example: Opening the front door. Leave it empty for the standard message, Done and the button's name."
         }
       },
       "button_created": {
@@ -385,7 +387,8 @@
       "script_missing": "This script does not exist. Choose another script.",
       "url_refused": "pingwa cannot use this Home Assistant's external URL: it must be a public HTTPS address. Change it under Settings → System → Network, or close this window and choose Reconfigure → Use polling, which needs no URL.",
       "no_answer_button": "pingwa did not answer in time. It may have created the button, but Home Assistant cannot use that one. Try again. If pingwa then says that the name is taken, delete the button in the pingwa panel first.",
-      "no_answer_guest": "pingwa did not answer in time. It may have created the guest. Before you try again, look at your guests in the pingwa panel and remove this one if it is there."
+      "no_answer_guest": "pingwa did not answer in time. It may have created the guest. Before you try again, look at your guests in the pingwa panel and remove this one if it is there.",
+      "invalid_reply": "Enter a message of at most 1024 characters."
     },
     "abort": {
       "no_actions": "This Home Assistant knows no button yet. Choose Create a button first, or add the secret of an action made elsewhere.",

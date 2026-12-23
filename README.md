@@ -221,6 +221,8 @@ script. Team members and guests you invite can tap your buttons too.
    button**.
 3. Enter the button's name (1 to 20 characters) and choose the script. With
    **Confirm first** on, pingwa asks Yes or Cancel before it runs the button.
+   **Message after a tap** is optional: leave it empty and the person who taps
+   reads "Done" and the button's name.
 4. Write `menu` to pingwa on WhatsApp and tap the button.
 
 The script gets the variables `action` (the button's name), `action_id`,
