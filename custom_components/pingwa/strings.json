@@ -76,6 +76,13 @@
         }
       }
     },
+    "create_entry": {
+      "connected": "Connected.",
+      "plan": "Connected. You're on {plan}: {messages} messages a month.",
+      "plan_pack": "Connected. You're on {plan}: {messages} messages a month.\n\nNeed more? [{pack_price} once]({pack_url}) for about {pack_messages} messages. [See all plans]({plans_url}).",
+      "plan_pro": "Connected. You're on {plan}: {messages} messages a month.\n\nNeed more? [Pro]({pro_url}) at {pro_price} for about {pro_messages} messages a month. [See all plans]({plans_url}).",
+      "plan_pack_pro": "Connected. You're on {plan}: {messages} messages a month.\n\nNeed more? [{pack_price} once]({pack_url}) for about {pack_messages} messages, or [Pro]({pro_url}) at {pro_price} for about {pro_messages} messages a month. [See all plans]({plans_url})."
+    },
     "progress": {
       "verifying": "Confirm on WhatsApp to finish connecting.\n\n**[Tap to open WhatsApp]({wa_link})** — this sends your code automatically.\n\nOr message the code yourself: **{verify_code}**\n\nOn a computer? Scan this QR with your phone, then send from the number you want to use:\n\n![Scan to open WhatsApp]({qr_png})"
     },

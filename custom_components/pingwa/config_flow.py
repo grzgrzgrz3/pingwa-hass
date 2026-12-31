@@ -93,6 +93,7 @@ from .const import (
     VERIFY_TIMEOUT,
 )
 from .ids import account_id, is_valid_id, path_id
+from .monthly_limit import setup_text
 from .send import parse_to_text, to_text
 
 _LOGGER = logging.getLogger(__name__)
@@ -177,7 +178,8 @@ class PingwaConfigFlow(
         self._webhook_id: str | None = None
         # Full public URL registered with pingwa, stored in entry.data.
         self._webhook_url: str | None = None
-        # GET /v1/me body for the new key, when a step already fetched it.
+        # GET /v1/me body for the new key, once a step fetched it: it names the
+        # account and fills the last screen.
         self._me: dict[str, Any] | None = None
 
     async def async_step_user(
@@ -657,6 +659,7 @@ class PingwaConfigFlow(
                 me = await _validate_api_key(session, self._api_base, self._api_key)
             except (InvalidAuth, CannotConnect):
                 return
+            self._me = me
         if (new_id := account_id(me)) is not None:
             await self.async_set_unique_id(new_id, raise_on_progress=False)
             self._abort_if_unique_id_configured()
@@ -745,9 +748,8 @@ class PingwaConfigFlow(
             )
             return self.async_abort(reason="cannot_connect")
 
-        return self.async_create_entry(
-            title="pingwa (WhatsApp)",
-            data={
+        return self._create_entry(
+            {
                 CONF_API_KEY: self._api_key,
                 CONF_API_BASE: self._api_base,
                 CONF_TRANSPORT: TRANSPORT_WEBHOOK,
@@ -755,7 +757,7 @@ class PingwaConfigFlow(
                 CONF_PINGWA_WEBHOOK_ID: pingwa_webhook_id,
                 CONF_WEBHOOK_SECRET: secret,
                 CONF_WEBHOOK_URL: self._webhook_url,
-            },
+            }
         )
 
     def _create_poll_entry(self) -> ConfigFlowResult:
@@ -766,15 +768,29 @@ class PingwaConfigFlow(
         transport can reuse a stable path.
         """
         assert self._api_key is not None
-        return self.async_create_entry(
-            title="pingwa (WhatsApp)",
-            data={
+        return self._create_entry(
+            {
                 CONF_API_KEY: self._api_key,
                 CONF_API_BASE: self._api_base,
                 CONF_TRANSPORT: TRANSPORT_POLL,
                 CONF_WEBHOOK_ID: self._webhook_id or webhook.async_generate_id(),
                 CONF_CURSOR: dt_util.utcnow().isoformat(),
-            },
+            }
+        )
+
+    def _create_entry(self, data: dict[str, Any]) -> ConfigFlowResult:
+        """Create the entry; its description is the last screen of the setup.
+
+        The plan and the offers go there and not into a step of their own: a
+        dialog closed on a step before this one would lose the claimed key and
+        leave the webhook registered at pingwa.
+        """
+        description, placeholders = setup_text(self._me)
+        return self.async_create_entry(
+            title="pingwa (WhatsApp)",
+            data=data,
+            description=description,
+            description_placeholders=placeholders,
         )
 
 
