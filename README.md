@@ -62,6 +62,9 @@ then search again.
    - otherwise it uses **polling**, which needs no public URL and works on a
      LAN-only Home Assistant.
 
+The last screen shows how many messages you get a month and what more would
+cost; you don't have to choose anything.
+
 To force a particular transport, use **Settings → Devices & Services → pingwa →
 Reconfigure** and choose "Use a public webhook" or "Use polling".
 

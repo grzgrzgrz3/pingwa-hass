@@ -7,6 +7,12 @@ DOMAIN = "pingwa"
 # Default pingwa API base URL. Overridable in tests, but not exposed in the UI.
 DEFAULT_API_BASE = "https://pingwa.dev"
 
+# The page with every plan, linked from the last screen of the setup.
+PLANS_URL = f"{DEFAULT_API_BASE}/pricing"
+# Plan names in GET /v1/me.
+FREE_PLAN = "free"
+PRO_PLAN = "pro"
+
 # OAuth2 account-linking (public PKCE client; mirrors the n8n node's flow).
 OAUTH_CLIENT_ID = "home_assistant"
 AUTHORIZE_URL = f"{DEFAULT_API_BASE}/oauth/authorize"

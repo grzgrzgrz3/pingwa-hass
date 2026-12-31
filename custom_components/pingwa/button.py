@@ -18,8 +18,6 @@ text, so its body is English built here; the button's name is translated.
 
 from __future__ import annotations
 
-import re
-
 from homeassistant.components import persistent_notification
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
@@ -28,17 +26,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import PingwaCoordinator, pingwa_device_info
-from .monthly_limit import billing_options, buy_url, offer_text, panel_url
+from .monthly_limit import billing_options, buy_url, md_text, offer_text, panel_url
 
 NOTIFICATION_TITLE = "pingwa upgrade"
-
-_MARKDOWN = re.compile(r"([\\`*_{}\[\]()<>#+!|~])")
-
-
-def _md(text: str) -> str:
-    """Server text as plain markdown text (no links, no markup)."""
-    return _MARKDOWN.sub(r"\\\1", text)
-
 
 # A press only shows a notification: nothing to limit.
 PARALLEL_UPDATES = 0
@@ -82,7 +72,7 @@ class PingwaUpgradeButton(CoordinatorEntity[PingwaCoordinator], ButtonEntity):
             if offer is None:
                 continue
             url = buy_url(option)
-            lines.append(f"- {_md(offer)}" + (f": [Pay]({url})" if url else ""))
+            lines.append(f"- {md_text(offer)}" + (f": [Pay]({url})" if url else ""))
         panel = panel_url(self._entry)
         message = "\n".join(
             [
