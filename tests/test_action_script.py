@@ -72,7 +72,7 @@ async def ran(hass) -> list[ServiceCall]:
     assert await async_setup_component(hass, "script", {"script": {
         "unlock": {"mode": "parallel", "sequence": [{
             "action": "test.record",
-            "data": {name: "{{ %s }}" % name for name in names},
+            "data": {name: f"{{{{ {name} }}}}" for name in names},
         }]},
         "broken": {"sequence": [{"action": "test.no_such_action"}]},
     }})
